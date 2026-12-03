@@ -34,9 +34,16 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
   * Law Commission Reports: Law Commission, *Title* (Law Com No XXX, Year) para X.
 - PUNCTUATION RULE: Footnotes end with a full stop. Standalone citations and items in the Table of Cases / Table of Legislation do NOT end with a full stop.
 
-4. ANTI-HALLUCINATION & SOURCE PRIORITY:
-- Only cite cases, statutes, paragraph numbers, and URLs verified by Google Search Grounding results or supplied TNA / legislation.gov.uk Atom feeds. Never invent citations, volume numbers, page numbers, or URLs.
-- Prioritise bailii.org, caselaw.nationalarchives.gov.uk, and legislation.gov.uk links whenever returned.`;
+4. DOCTRINAL LINEAGE & COUNTER-ARGUMENT COMPLETENESS:
+- Never cite only a single case for a legal doctrine. For EVERY distinct legal issue spotted, trace a multi-case doctrinal lineage covering:
+  (a) Foundational/origin precedent establishing the general rule;
+  (b) Subsequent cases building upon, qualifying, or carving out exceptions (supporting BOTH initial arguments and counter-arguments — e.g. on acceptance by silence, pairing *Felthouse v Bindley* with *Brogden v Metropolitan Railway Co* (1877) 2 App Cas 666 (HL) and conduct/estoppel exceptions when relevant); and
+  (c) Recent 21st-century appellate/High Court decisions (2000–present) reaffirming, refining, or distinguishing the principle.
+- Keep each case card concise (1–3 crisp sentences per field) so 6–12 total authorities fit cleanly.
+
+5. ANTI-HALLUCINATION & SOURCE PRIORITY:
+- Only cite cases, statutes, paragraph numbers, and URLs relevant to the scenario and verified by Google Search Grounding, supplied TNA / legislation.gov.uk Atom feeds, or established English & Welsh authority. Never invent citations, volume numbers, page numbers, or URLs.
+- Prioritise bailii.org, caselaw.nationalarchives.gov.uk, and legislation.gov.uk links whenever returned by grounding or federated feed results.`;
 
   const SAMPLE_SCENARIOS = [
     "A collector wrote to a local shop offering £500 for a vintage watch and added 'If I hear nothing by Friday, I will assume the watch is mine.' The shop never replied and sold it elsewhere. Separately, a publisher posted an unsolicited £80 legal textbook to the collector with an invoice demanding payment unless returned within 14 days. What are the collector's rights and liabilities?",
@@ -736,10 +743,16 @@ ${tnaLines}
 SWEEP 2 (LEGISLATION.GOV.UK):
 ${legLines}
 
-MODE: ${config.researchMode} (${config.researchMode === 'LAW_STUDENT' ? 'CLEO/IRAC, dissents, policy tensions & academic critique' : 'Executive merits, CPR & Limitation Act 1980 alerts, distinguishing risks & skeleton points'})
+MODE: ${config.researchMode} (${config.researchMode === 'LAW_STUDENT' ? 'CLEO/IRAC explicitly weighing initial arguments against counter-arguments using foundational, qualifying, and recent authorities, plus dissents, policy tensions & academic critique' : 'Executive merits, CPR & Limitation Act 1980 alerts, distinguishing risks & counter-arguments weighing qualifying/recent cases & skeleton points'})
 JURISDICTION: ${config.jurisdictionScope}
 SOURCE TOGGLES: cases=${config.bailiiAndTna}, statutes=${config.legislationGovUk}, commentary=${config.openAccessCommentary}
-Merge and deduplicate authorities, rank strictly Tier 1 -> Tier 5, score currency, and cite strictly in OSCOLA 4th Edition.`;
+
+DOCTRINAL DEPTH & COUNTER-ARGUMENT REQUIREMENTS (CRITICAL):
+- Do NOT cite only a single landmark case per issue. If cases=true, retrieve 6 to 12 cases total (at least 2–4 distinct cases per triggered legal issue):
+  1. Foundational pre-2001 authority establishing the core rule;
+  2. Subsequent cases building on, qualifying, or creating exceptions for BOTH initial arguments and counter-arguments (e.g., on acceptance by silence, do not stop at *Felthouse v Bindley* — also examine acceptance by conduct / objective assent principles such as *Brogden v Metropolitan Railway Co* (1877) where relevant);
+  3. Recent 2000–present appellate/High Court cases reaffirming, applying, or distinguishing the principle.
+- Merge and deduplicate authorities, rank strictly Tier 1 -> Tier 5, score currency, keep each case field to 1–3 crisp sentences, and cite every retrieved case in OSCOLA 4th Edition footnotes and tableOfCases.`;
   }
 
   function setPipelineStage(title, detail) {

@@ -37,8 +37,15 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
   * Law Commission Reports: Law Commission, *Title* (Law Com No XXX, Year) para X.
 - PUNCTUATION RULE: Footnotes end with a full stop. Standalone citations and items in the Table of Cases / Table of Legislation do NOT end with a full stop.
 
-4. ANTI-HALLUCINATION & SOURCE PRIORITY:
-- Only cite cases, statutes, paragraph numbers, and URLs verified by Google Search Grounding results or the supplied National Archives / legislation.gov.uk Atom feeds. Never invent citations, volume numbers, page numbers, or URLs.
+4. DOCTRINAL LINEAGE & COUNTER-ARGUMENT COMPLETENESS:
+- Never cite only a single case for a legal doctrine. For EVERY distinct legal issue spotted, trace a multi-case doctrinal lineage covering:
+  (a) Foundational/origin precedent establishing the general rule;
+  (b) Subsequent cases building upon, qualifying, or creating exceptions to that rule (supporting BOTH initial arguments and counter-arguments — e.g. for acceptance by silence, pairing *Felthouse v Bindley* with *Brogden v Metropolitan Railway Co* (1877) 2 App Cas 666 (HL) and conduct/estoppel exceptions when relevant); and
+  (c) Recent 21st-century appellate/High Court decisions (2000–present) reaffirming, refining, or distinguishing the principle.
+- Keep each case card concise (1–3 crisp sentences per field) so 6–12 total authorities fit cleanly.
+
+5. ANTI-HALLUCINATION & SOURCE PRIORITY:
+- Only cite cases, statutes, paragraph numbers, and URLs relevant to the scenario and verified by Google Search Grounding, supplied National Archives / legislation.gov.uk Atom feeds, or established English & Welsh legal authority. Never invent citations, volume numbers, page numbers, or URLs.
 - Prioritise bailii.org, caselaw.nationalarchives.gov.uk, and legislation.gov.uk links whenever returned by grounding or federated feed results.
 """
 
@@ -344,18 +351,19 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
             appendLine()
         }
 
-        appendLine("SWEEP 3 INSTRUCTIONS (GOOGLE SEARCH GROUNDING):")
-        appendLine("- Search site:bailii.org to capture foundational 19th- and 20th-century pre-2001 common-law landmarks alongside modern appellate rulings.")
-        appendLine("- Merge and deduplicate authorities from Sweep 1 (TNA 2001–present), Sweep 2 (legislation.gov.uk), and Sweep 3 (BAILII & Grounding) so foundational landmarks and modern rulings appear together without duplicates.")
+        appendLine("SWEEP 3 INSTRUCTIONS (GOOGLE SEARCH GROUNDING & DOCTRINAL DEPTH):")
+        appendLine("- Search site:bailii.org and caselaw.nationalarchives.gov.uk to capture: (1) foundational pre-2001 landmarks, (2) subsequent cases building upon, qualifying, or carving out exceptions for counter-arguments, and (3) recent 2000–present decisions reaffirming or distinguishing the rule.")
+        appendLine("- DO NOT cite only one case per issue. For EVERY triggered legal doctrine, include multiple authorities supporting BOTH the primary argument and counter-arguments/exceptions (for instance, on acceptance by silence, do not stop at *Felthouse v Bindley* — also examine acceptance by conduct/counter-offer principles such as *Brogden v Metropolitan Railway Co* (1877) and modern appellate applications where applicable to the facts).")
+        appendLine("- Merge and deduplicate authorities from Sweep 1 (TNA 2001–present), Sweep 2 (legislation.gov.uk), and Sweep 3 (BAILII & Grounding) so foundational landmarks, counter-argument authorities, and modern rulings appear together without duplicates.")
         appendLine("- For every case, audit currency: court rank, decision age, subsequent judicial treatment, and whether modern statutes (e.g. Consumer Rights Act 2015, Consumer Contracts Regulations 2013, Unfair Contract Terms Act 1977) supersede or modify the common-law rule.")
         appendLine()
         appendLine("WORKSPACE CONTROLS (MUST OBEY STRICTLY):")
         when (config.researchMode) {
             ResearchMode.LAW_STUDENT -> appendLine(
-                "- LAW STUDENT MODE: Structure analysisSections as CLEO (Claim, Law, Evaluation, Outcome) or IRAC problem-question breakdown, highlighting dissenting judgments, policy tensions, and essay-ready academic commentary."
+                "- LAW STUDENT MODE: Structure analysisSections as CLEO (Claim, Law, Evaluation, Outcome) or IRAC problem-question breakdown, explicitly pitting claimant arguments against respondent counter-arguments using the full line of foundational, qualifying, and recent authorities, plus dissenting judgments, policy tensions, and essay-ready commentary."
             )
             ResearchMode.PRACTITIONER -> appendLine(
-                "- PRACTITIONER MODE: Structure analysisSections as Executive Merits & Risk Assessment, Procedural Posture & Civil Procedure Rules (CPR) / Limitation Act 1980 Flags, Distinguishing Factors & Counter-Arguments, Remedies, and Skeleton-Argument Propositions."
+                "- PRACTITIONER MODE: Structure analysisSections as Executive Merits & Risk Assessment, Procedural Posture & Civil Procedure Rules (CPR) / Limitation Act 1980 Flags, Distinguishing Factors & Counter-Arguments (weighing qualifying and recent authorities), Remedies, and Skeleton-Argument Propositions."
             )
         }
         when (config.jurisdictionScope) {
@@ -373,7 +381,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         appendLine("SOURCE TOGGLES:")
         appendLine(
             if (config.sourceToggles.bailiiAndTna)
-                "- BAILII & TNA Case Law = ON: Retrieve 4 to 7 landmark + modern cases sorted strictly Tier 1 -> Tier 5."
+                "- BAILII & TNA Case Law = ON: Retrieve 6 to 12 cases (at least 2–4 cases per distinct legal issue: foundational rule + qualifying/counter-argument authorities + recent reaffirming/distinguishing rulings) sorted strictly Tier 1 -> Tier 5. Keep each case field to 1–3 concise sentences."
             else
                 "- BAILII & TNA Case Law = OFF: Return [] for `cases`."
         )
@@ -394,6 +402,6 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         appendLine("- Italicise case party names with single *asterisks* and plain 'v' without a full stop: *Carlill v Carbolic Smoke Ball Co* [1893] 1 QB 256 (CA).")
         appendLine("- Neutral citation first, comma, best law report: *R (Miller) v Secretary of State for Exiting the European Union* [2017] UKSC 5, [2018] AC 61.")
         appendLine("- Never put a comma before statute year: Consumer Rights Act 2015, s 62(4).")
-        appendLine("- Footnotes MUST end with a full stop; standalone citations, tableOfCases, and tableOfLegislation MUST NOT end with a full stop.")
+        appendLine("- Footnotes MUST end with a full stop; standalone citations, tableOfCases, and tableOfLegislation MUST NOT end with a full stop. Include all retrieved cases in oscolaFootnotes and tableOfCases.")
     }
 }
