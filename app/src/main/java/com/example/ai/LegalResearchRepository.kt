@@ -1,0 +1,723 @@
+package com.example.ai
+
+import android.util.Log
+import com.example.data.FederatedAtomSearchClient
+import com.example.model.AnalysisSection
+import com.example.model.AuthorityCurrencyStatus
+import com.example.model.ByokSettings
+import com.example.model.CaseAuthority
+import com.example.model.CommentarySource
+import com.example.model.GroundingSource
+import com.example.model.IssueFraming
+import com.example.model.LegalResearchResult
+import com.example.model.StatuteAuthority
+import com.example.model.WorkspaceConfig
+import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.GenerateContentResponse
+import com.google.firebase.ai.type.GroundingMetadata
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.Tool
+import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
+import org.json.JSONObject
+
+private const val TAG = "LegalResearchRepo"
+
+// Firebase AI Logic models (smart routing: Flash-Lite default, Hydrogen for Deep Analysis Pro)
+private const val FIREBASE_FLASH_MODEL = "gemini-3.5-flash-lite"
+private const val FIREBASE_PRO_MODEL = "gemini-4-hydrogen"
+
+// BYOK Google AI Studio models (Flash default for free/ultra-cheap tier, Pro for Deep Analysis)
+private const val BYOK_FLASH_MODEL = "gemini-2.5-flash"
+private const val BYOK_PRO_MODEL = "gemini-2.5-pro"
+
+private const val STAGE_A_TIMEOUT_MS = 18_000L
+private const val PRIMARY_TIMEOUT_MS = 25_000L
+private const val FALLBACK_TIMEOUT_MS = 35_000L
+
+private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
+private val NEUTRAL_CITATION_REGEX = Regex("\\[\\d{4}]\\s+[A-Z0-9/]+\\s+\\d+")
+private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
+    "unavailable",
+    "overloaded",
+    "high demand",
+    "resource exhausted",
+    "resource_exhausted",
+    "quota",
+    "rate limit",
+    "too many requests",
+    "deadline exceeded"
+)
+
+class LegalResearchRepository {
+
+    private val atomClient = FederatedAtomSearchClient()
+    private val byokClient = GeminiByokRestClient()
+
+    private fun createFirebaseStructuredModel(
+        modelName: String,
+        level: ThinkingLevel,
+        schema: Schema,
+        maxTokens: Int,
+        enableGoogleSearch: Boolean
+    ): GenerativeModel {
+        val systemContent = content {
+            text(LegalSystemInstructions.CORE_SYSTEM_INSTRUCTION.trim())
+        }
+        val config = generationConfig {
+            responseMimeType = "application/json"
+            responseSchema = schema
+            maxOutputTokens = maxTokens
+            thinkingConfig = thinkingConfig {
+                thinkingLevel = level
+            }
+        }
+        return if (enableGoogleSearch) {
+            Firebase.ai.generativeModel(
+                modelName = modelName,
+                generationConfig = config,
+                systemInstruction = systemContent,
+                tools = listOf(Tool.googleSearch())
+            )
+        } else {
+            Firebase.ai.generativeModel(
+                modelName = modelName,
+                generationConfig = config,
+                systemInstruction = systemContent
+            )
+        }
+    }
+
+    private val fbSpotterFlash by lazy {
+        createFirebaseStructuredModel(
+            modelName = FIREBASE_FLASH_MODEL,
+            level = ThinkingLevel.MINIMAL,
+            schema = LegalSystemInstructions.stageAFramingSchema,
+            maxTokens = 2048,
+            enableGoogleSearch = false
+        )
+    }
+
+    private val fbResearchFlash by lazy {
+        createFirebaseStructuredModel(
+            modelName = FIREBASE_FLASH_MODEL,
+            level = ThinkingLevel.MINIMAL,
+            schema = LegalSystemInstructions.researchPackSchema,
+            maxTokens = 8192,
+            enableGoogleSearch = true
+        )
+    }
+
+    private val fbResearchPro by lazy {
+        createFirebaseStructuredModel(
+            modelName = FIREBASE_PRO_MODEL,
+            level = ThinkingLevel.LOW,
+            schema = LegalSystemInstructions.researchPackSchema,
+            maxTokens = 8192,
+            enableGoogleSearch = true
+        )
+    }
+
+    private fun isTransientFirebaseFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) {
+            return true
+        }
+        if (e is ServerException) {
+            val message = e.message.orEmpty().lowercase()
+            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+                return false
+            }
+            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
+                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
+        }
+        return false
+    }
+
+    private data class GroundedInferenceResult(
+        val jsonText: String,
+        val webSearchQueries: List<String>,
+        val groundingSources: List<GroundingSource>,
+        val modelUsed: String
+    )
+
+    private suspend fun collectFirebaseStream(
+        model: GenerativeModel,
+        modelLabel: String,
+        prompt: String
+    ): GroundedInferenceResult {
+        val buffer = StringBuilder()
+        var latestGrounding: GroundingMetadata? = null
+        model.generateContentStream(prompt).collect { chunk: GenerateContentResponse ->
+            val delta = chunk.text
+            if (!delta.isNullOrEmpty()) {
+                buffer.append(delta)
+            }
+            val candidateGrounding = chunk.candidates.firstOrNull()?.groundingMetadata
+            if (candidateGrounding != null) {
+                latestGrounding = candidateGrounding
+            }
+        }
+        val sources = latestGrounding?.groundingChunks
+            ?.mapNotNull { chunk ->
+                val web = chunk.web
+                val uri = web?.uri
+                if (!uri.isNullOrBlank()) {
+                    GroundingSource(
+                        title = web.title?.takeIf { it.isNotBlank() } ?: uri,
+                        url = uri
+                    )
+                } else {
+                    null
+                }
+            }
+            ?.distinctBy { it.url }
+            .orEmpty()
+
+        return GroundedInferenceResult(
+            jsonText = buffer.toString(),
+            webSearchQueries = latestGrounding?.webSearchQueries.orEmpty(),
+            groundingSources = sources,
+            modelUsed = modelLabel
+        )
+    }
+
+    suspend fun runIssueSpotter(
+        query: String,
+        config: WorkspaceConfig,
+        byok: ByokSettings
+    ): IssueFraming {
+        val prompt = LegalSystemInstructions.buildIssueSpotterPrompt(query, config)
+
+        val jsonText = if (byok.isByokActive) {
+            withTimeout(STAGE_A_TIMEOUT_MS) {
+                byokClient.generateStructuredJson(
+                    apiKey = byok.apiKey,
+                    modelName = BYOK_FLASH_MODEL,
+                    systemInstruction = LegalSystemInstructions.CORE_SYSTEM_INSTRUCTION.trim(),
+                    prompt = prompt,
+                    responseSchemaJson = LegalSystemInstructions.stageAFramingJsonSchema,
+                    maxOutputTokens = 2048,
+                    enableGoogleSearch = false
+                ).jsonText
+            }
+        } else {
+            withTimeout(STAGE_A_TIMEOUT_MS) {
+                collectFirebaseStream(
+                    model = fbSpotterFlash,
+                    modelLabel = "Firebase · $FIREBASE_FLASH_MODEL",
+                    prompt = prompt
+                ).jsonText
+            }
+        }
+
+        if (jsonText.isBlank()) {
+            throw IllegalStateException("Fact-Pattern Issue Spotter returned an empty response.")
+        }
+
+        val json = JSONObject(jsonText)
+        return IssueFraming(
+            chronologicalMaterialFacts = json.optStringList("chronologicalMaterialFacts"),
+            legalDoctrinesAndIssues = json.optStringList("legalDoctrinesAndIssues"),
+            causesOfActionAndProtections = json.optStringList("causesOfActionAndProtections"),
+            limitationAlerts = json.optStringList("limitationAlerts"),
+            statutorySearchQueries = json.optStringList("statutorySearchQueries").take(2),
+            commonLawSearchQueries = json.optStringList("commonLawSearchQueries").take(2),
+            statuteTitleKeywords = json.optStringList("statuteTitleKeywords").take(3)
+        )
+    }
+
+    suspend fun runFederatedSweeps1And2(
+        framing: IssueFraming,
+        config: WorkspaceConfig,
+        byok: ByokSettings
+    ): FederatedAtomSearchClient.FederatedSweepBundle =
+        atomClient.runSweeps1And2(
+            framing = framing,
+            config = config,
+            corsProxyUrl = byok.corsProxyUrl
+        )
+
+    suspend fun runSweep3AndSynthesis(
+        query: String,
+        config: WorkspaceConfig,
+        byok: ByokSettings,
+        framing: IssueFraming,
+        sweepsBundle: FederatedAtomSearchClient.FederatedSweepBundle
+    ): LegalResearchResult {
+        val prompt = LegalSystemInstructions.buildSweep3AndSynthesisPrompt(
+            query = query,
+            config = config,
+            framing = framing,
+            tnaFeedEntries = sweepsBundle.tnaEntries,
+            legislationFeedEntries = sweepsBundle.legislationEntries
+        )
+
+        val inferenceResult = if (byok.isByokActive) {
+            runByokWithRouting(
+                apiKey = byok.apiKey,
+                deepAnalysisPro = config.deepAnalysisPro,
+                prompt = prompt
+            )
+        } else {
+            runFirebaseWithRouting(
+                deepAnalysisPro = config.deepAnalysisPro,
+                prompt = prompt
+            )
+        }
+
+        if (inferenceResult.jsonText.isBlank()) {
+            throw IllegalStateException("Legal research generation returned an empty response.")
+        }
+
+        val json = JSONObject(inferenceResult.jsonText)
+        val analysisSections = parseAnalysisSections(json.optJSONArray("analysisSections"))
+
+        val rawCases = if (config.sourceToggles.bailiiAndTna) {
+            parseCases(json.optJSONArray("cases"))
+        } else {
+            emptyList()
+        }
+        val deduplicatedSortedCases = deduplicateAndRankCases(rawCases)
+
+        val statutes = if (config.sourceToggles.legislationGovUk) {
+            parseStatutes(json.optJSONArray("statutes"))
+                .distinctBy { it.oscolaCitation.lowercase() }
+        } else {
+            emptyList()
+        }
+
+        val commentary = if (config.sourceToggles.openAccessCommentary) {
+            parseCommentary(json.optJSONArray("commentary"))
+                .distinctBy { it.url.ifBlank { it.oscolaCitation }.lowercase() }
+        } else {
+            emptyList()
+        }
+
+        val footnotes = json.optStringList("oscolaFootnotes").map { note ->
+            val trimmed = note.trim()
+            if (trimmed.isEmpty() || trimmed.endsWith(".")) trimmed else "$trimmed."
+        }
+
+        val tableOfCases = json.optStringList("tableOfCases")
+            .map { it.trim().removeSuffix(".") }
+            .distinct()
+            .sortedBy { it.replace("*", "").lowercase() }
+
+        val tableOfLegislation = json.optStringList("tableOfLegislation")
+            .map { it.trim().removeSuffix(".") }
+            .distinct()
+            .sortedBy { it.lowercase() }
+
+        // Merge Feed URLs + Grounding Sources for full transparency
+        val feedGroundingSources = (sweepsBundle.tnaEntries + sweepsBundle.legislationEntries)
+            .filter { it.url.startsWith("http", ignoreCase = true) }
+            .map { GroundingSource(title = "${it.sweepSource}: ${it.title}", url = it.url) }
+        val mergedSources = (inferenceResult.groundingSources + feedGroundingSources)
+            .distinctBy { it.url }
+
+        return LegalResearchResult(
+            query = query.trim(),
+            config = config,
+            framing = framing,
+            executiveSummary = json.optString("executiveSummary", ""),
+            analysisFrameworkLabel = json.optString(
+                "analysisFrameworkLabel",
+                config.researchMode.shortLabel
+            ),
+            analysisSections = analysisSections,
+            proceduralAndLimitationNotes = json.optString("proceduralAndLimitationNotes", ""),
+            cases = deduplicatedSortedCases,
+            statutes = statutes,
+            commentary = commentary,
+            oscolaFootnotes = footnotes,
+            tableOfCases = tableOfCases,
+            tableOfLegislation = tableOfLegislation,
+            webSearchQueriesExecuted = inferenceResult.webSearchQueries,
+            groundingSources = mergedSources,
+            modelUsed = inferenceResult.modelUsed,
+            tnaFeedHitsCount = sweepsBundle.tnaEntries.size,
+            legislationFeedHitsCount = sweepsBundle.legislationEntries.size,
+            servedFromCache = false,
+            cachedAtMillis = null
+        )
+    }
+
+    private suspend fun runFirebaseWithRouting(
+        deepAnalysisPro: Boolean,
+        prompt: String
+    ): GroundedInferenceResult {
+        if (!deepAnalysisPro) {
+            // Default fast/free Flash-Lite routing with Hydrogen fallback on transient failures
+            return try {
+                withTimeout(PRIMARY_TIMEOUT_MS) {
+                    collectFirebaseStream(
+                        model = fbResearchFlash,
+                        modelLabel = "Firebase · $FIREBASE_FLASH_MODEL",
+                        prompt = prompt
+                    )
+                }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                Log.w(TAG, "Flash-Lite timed out; failing over to $FIREBASE_PRO_MODEL", e)
+                withTimeout(FALLBACK_TIMEOUT_MS) {
+                    collectFirebaseStream(
+                        model = fbResearchPro,
+                        modelLabel = "Firebase · $FIREBASE_PRO_MODEL",
+                        prompt = prompt
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isTransientFirebaseFailure(e)) throw e
+                Log.w(TAG, "Flash-Lite hit transient error; failing over to $FIREBASE_PRO_MODEL", e)
+                withTimeout(FALLBACK_TIMEOUT_MS) {
+                    collectFirebaseStream(
+                        model = fbResearchPro,
+                        modelLabel = "Firebase · $FIREBASE_PRO_MODEL",
+                        prompt = prompt
+                    )
+                }
+            }
+        }
+
+        // Deep Analysis (Pro) mode: Hydrogen primary -> Flash-Lite fallback
+        return try {
+            withTimeout(PRIMARY_TIMEOUT_MS) {
+                collectFirebaseStream(
+                    model = fbResearchPro,
+                    modelLabel = "Firebase · $FIREBASE_PRO_MODEL (Deep)",
+                    prompt = prompt
+                )
+            }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Deep model timed out; failing over to $FIREBASE_FLASH_MODEL", e)
+            withTimeout(FALLBACK_TIMEOUT_MS) {
+                collectFirebaseStream(
+                    model = fbResearchFlash,
+                    modelLabel = "Firebase · $FIREBASE_FLASH_MODEL",
+                    prompt = prompt
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransientFirebaseFailure(e)) throw e
+            Log.w(TAG, "Deep model hit transient error; failing over to $FIREBASE_FLASH_MODEL", e)
+            withTimeout(FALLBACK_TIMEOUT_MS) {
+                collectFirebaseStream(
+                    model = fbResearchFlash,
+                    modelLabel = "Firebase · $FIREBASE_FLASH_MODEL",
+                    prompt = prompt
+                )
+            }
+        }
+    }
+
+    private suspend fun runByokWithRouting(
+        apiKey: String,
+        deepAnalysisPro: Boolean,
+        prompt: String
+    ): GroundedInferenceResult {
+        val primaryModel = if (deepAnalysisPro) BYOK_PRO_MODEL else BYOK_FLASH_MODEL
+        val fallbackModel = BYOK_FLASH_MODEL
+
+        suspend fun invokeByok(modelName: String): GroundedInferenceResult {
+            val res = byokClient.generateStructuredJson(
+                apiKey = apiKey,
+                modelName = modelName,
+                systemInstruction = LegalSystemInstructions.CORE_SYSTEM_INSTRUCTION.trim(),
+                prompt = prompt,
+                responseSchemaJson = LegalSystemInstructions.researchPackJsonSchema,
+                maxOutputTokens = 8192,
+                enableGoogleSearch = true
+            )
+            return GroundedInferenceResult(
+                jsonText = res.jsonText,
+                webSearchQueries = res.webSearchQueries,
+                groundingSources = res.groundingSources,
+                modelUsed = res.modelUsed
+            )
+        }
+
+        if (!deepAnalysisPro) {
+            return withTimeout(FALLBACK_TIMEOUT_MS) { invokeByok(primaryModel) }
+        }
+
+        return try {
+            withTimeout(PRIMARY_TIMEOUT_MS) { invokeByok(primaryModel) }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            withTimeout(FALLBACK_TIMEOUT_MS) { invokeByok(fallbackModel) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ByokApiException) {
+            if (e.httpCode == 429 || e.httpCode == 503 || e.httpCode == 504) {
+                withTimeout(FALLBACK_TIMEOUT_MS) { invokeByok(fallbackModel) }
+            } else {
+                throw e
+            }
+        }
+    }
+
+    /**
+     * Merges and deduplicates cases by neutral citation or normalized case name,
+     * keeping the highest-ranked / most complete entry and enforcing strict Tier 1 -> Tier 5 sorting.
+     */
+    internal fun deduplicateAndRankCases(rawCases: List<CaseAuthority>): List<CaseAuthority> {
+        val deduped = linkedMapOf<String, CaseAuthority>()
+        for (c in rawCases) {
+            val neutralMatch = NEUTRAL_CITATION_REGEX.find(c.oscolaCitation.uppercase())?.value
+                ?.replace(Regex("\\s+"), " ")
+            val normalizedName = c.caseName
+                .replace("*", "")
+                .lowercase()
+                .replace(Regex("[^a-z0-9]"), "")
+            val key = neutralMatch ?: normalizedName.ifBlank { c.oscolaCitation.lowercase() }
+
+            val existing = deduped[key]
+            if (existing == null) {
+                deduped[key] = c
+            } else {
+                // Keep whichever has better tier (lower number) or verified URL
+                val keepNew = c.tier < existing.tier ||
+                    (c.tier == existing.tier && existing.url.isBlank() && c.url.isNotBlank())
+                if (keepNew) {
+                    deduped[key] = c
+                }
+            }
+        }
+        return deduped.values.sortedWith(
+            compareBy<CaseAuthority> { it.tier }.thenByDescending { it.decisionYear }
+        )
+    }
+
+    private fun parseAnalysisSections(array: JSONArray?): List<AnalysisSection> {
+        if (array == null) return emptyList()
+        return (0 until array.length()).mapNotNull { i ->
+            val obj = array.optJSONObject(i) ?: return@mapNotNull null
+            val heading = obj.optString("heading", "").trim()
+            val body = obj.optString("body", "").trim()
+            if (heading.isBlank() && body.isBlank()) null
+            else AnalysisSection(heading = heading, body = body)
+        }
+    }
+
+    private fun parseCases(array: JSONArray?): List<CaseAuthority> {
+        if (array == null) return emptyList()
+        return (0 until array.length()).mapNotNull { i ->
+            val obj = array.optJSONObject(i) ?: return@mapNotNull null
+            val oscola = obj.optString("oscolaCitation", "").trim().removeSuffix(".")
+            val name = obj.optString("caseName", "").trim().ifBlank { oscola }
+            if (name.isBlank() && oscola.isBlank()) return@mapNotNull null
+            val tier = obj.optInt("tier", 5).coerceIn(1, 5)
+            val rawTierLabel = obj.optString("tierLabel", "").trim()
+            val resolvedTierLabel = when {
+                tier == 5 && !rawTierLabel.contains("PERSUASIVE", ignoreCase = true) ->
+                    if (rawTierLabel.isBlank()) "Tier 5 — PERSUASIVE ONLY" else "$rawTierLabel (PERSUASIVE ONLY)"
+                rawTierLabel.isNotBlank() -> rawTierLabel
+                else -> "Tier $tier"
+            }
+            CaseAuthority(
+                caseName = name,
+                oscolaCitation = oscola,
+                url = obj.optString("url", "").trim(),
+                tier = tier,
+                tierLabel = resolvedTierLabel,
+                courtName = obj.optString("courtName", "").trim(),
+                decisionYear = obj.optString("decisionYear", "").trim(),
+                authorityStatus = AuthorityCurrencyStatus.fromWire(
+                    obj.optString("authorityStatus", "CAUTION_VERIFY")
+                ),
+                currencyExplanation = obj.optString("currencyExplanation", "").trim(),
+                subsequentTreatment = obj.optString("subsequentTreatment", "").trim(),
+                materialFacts = obj.optString("materialFacts", "").trim(),
+                ratioDecidendi = obj.optString("ratioDecidendi", "").trim(),
+                notableObiter = obj.optString("notableObiter", "").trim()
+            )
+        }
+    }
+
+    private fun parseStatutes(array: JSONArray?): List<StatuteAuthority> {
+        if (array == null) return emptyList()
+        return (0 until array.length()).mapNotNull { i ->
+            val obj = array.optJSONObject(i) ?: return@mapNotNull null
+            val title = obj.optString("title", "").trim().removeSuffix(".")
+            val oscola = obj.optString("oscolaCitation", "").trim().removeSuffix(".")
+            if (title.isBlank() && oscola.isBlank()) return@mapNotNull null
+            StatuteAuthority(
+                title = title.ifBlank { oscola },
+                oscolaCitation = oscola.ifBlank { title },
+                legislationType = obj.optString("legislationType", "UK Legislation").trim(),
+                inForceStatus = obj.optString("inForceStatus", "Verify current status on legislation.gov.uk").trim(),
+                relevantProvisions = obj.optString("relevantProvisions", "").trim(),
+                url = obj.optString("url", "").trim()
+            )
+        }
+    }
+
+    private fun parseCommentary(array: JSONArray?): List<CommentarySource> {
+        if (array == null) return emptyList()
+        return (0 until array.length()).mapNotNull { i ->
+            val obj = array.optJSONObject(i) ?: return@mapNotNull null
+            val title = obj.optString("title", "").trim()
+            val oscola = obj.optString("oscolaCitation", "").trim().removeSuffix(".")
+            if (title.isBlank() && oscola.isBlank()) return@mapNotNull null
+            CommentarySource(
+                title = title.ifBlank { oscola },
+                oscolaCitation = oscola.ifBlank { title },
+                sourceType = obj.optString("sourceType", "Legal Commentary").trim(),
+                keyTakeaways = obj.optString("keyTakeaways", "").trim(),
+                url = obj.optString("url", "").trim()
+            )
+        }
+    }
+
+    private fun JSONObject.optStringList(key: String): List<String> {
+        val arr = optJSONArray(key) ?: return emptyList()
+        return (0 until arr.length())
+            .map { arr.optString(it, "").trim() }
+            .filter { it.isNotBlank() }
+    }
+
+    fun buildResearchPackMarkdown(result: LegalResearchResult): String = buildString {
+        appendLine("# English & Welsh Legal Research Pack")
+        appendLine()
+        appendLine("> **Disclaimer:** AI-assisted legal research tool. Always verify citations, subsequent judicial treatment, and statutory currency against official law reports before relying on them in court or formal academic submissions.")
+        appendLine()
+        appendLine("- **Research Mode:** ${result.config.researchMode.displayName}")
+        appendLine("- **Jurisdiction Scope:** ${result.config.jurisdictionScope.displayName}")
+        appendLine("- **Model Routing:** ${result.modelUsed}")
+        appendLine("- **Query:** ${result.query}")
+        appendLine()
+        appendLine("## Issues Spotted in Your Scenario")
+        if (result.framing.chronologicalMaterialFacts.isNotEmpty()) {
+            appendLine("### Chronological Material Facts")
+            result.framing.chronologicalMaterialFacts.forEachIndexed { i, f -> appendLine("${i + 1}. $f") }
+        }
+        if (result.framing.legalDoctrinesAndIssues.isNotEmpty()) {
+            appendLine("- **Doctrines & Issues Triggered:** ${result.framing.legalDoctrinesAndIssues.joinToString("; ")}")
+        }
+        if (result.framing.causesOfActionAndProtections.isNotEmpty()) {
+            appendLine("- **Causes of Action & Statutory Protections:** ${result.framing.causesOfActionAndProtections.joinToString("; ")}")
+        }
+        if (result.framing.limitationAlerts.isNotEmpty()) {
+            appendLine("- **Limitation Act 1980 / CPR Alerts:** ${result.framing.limitationAlerts.joinToString("; ")}")
+        }
+        appendLine()
+        appendLine("## 1. Structured Legal Analysis (${result.analysisFrameworkLabel})")
+        if (result.executiveSummary.isNotBlank()) {
+            appendLine()
+            appendLine(result.executiveSummary)
+        }
+        result.analysisSections.forEach { section ->
+            appendLine()
+            appendLine("### ${section.heading}")
+            appendLine(section.body)
+        }
+        if (result.proceduralAndLimitationNotes.isNotBlank()) {
+            appendLine()
+            appendLine("### Procedural & Limitation Notes")
+            appendLine(result.proceduralAndLimitationNotes)
+        }
+        appendLine()
+        appendLine("## 2. Hierarchical Authorities (Stare Decisis)")
+        if (result.cases.isEmpty()) {
+            appendLine("_No case law retrieved or BAILII & TNA toggle disabled._")
+        } else {
+            result.cases.forEach { c ->
+                appendLine()
+                appendLine("### ${c.oscolaCitation}")
+                appendLine("- **Court Tier:** ${c.tierLabel}")
+                appendLine("- **Currency & Authority:** [${c.authorityStatus.badgeText}] — ${c.currencyExplanation}")
+                if (c.subsequentTreatment.isNotBlank()) {
+                    appendLine("- **Subsequent Treatment:** ${c.subsequentTreatment}")
+                }
+                if (c.url.isNotBlank()) {
+                    appendLine("- **Link:** ${c.url}")
+                }
+                appendLine("- **Material Facts:** ${c.materialFacts}")
+                appendLine("- **Ratio Decidendi:** ${c.ratioDecidendi}")
+                appendLine("- **Notable Obiter Dicta:** ${c.notableObiter}")
+            }
+        }
+        appendLine()
+        appendLine("## 3. Applicable Legislation")
+        if (result.statutes.isEmpty()) {
+            appendLine("_No statutes retrieved or Legislation.gov.uk toggle disabled._")
+        } else {
+            result.statutes.forEach { s ->
+                appendLine()
+                appendLine("- **${s.oscolaCitation}** (${s.legislationType})")
+                appendLine("  - Status: ${s.inForceStatus}")
+                appendLine("  - Summary: ${s.relevantProvisions}")
+                if (s.url.isNotBlank()) {
+                    appendLine("  - Link: ${s.url}")
+                }
+            }
+        }
+        appendLine()
+        appendLine("## 4. Commentary & Law Reform")
+        if (result.commentary.isEmpty()) {
+            appendLine("_No open-access commentary retrieved or toggle disabled._")
+        } else {
+            result.commentary.forEach { item ->
+                appendLine()
+                appendLine("- **${item.oscolaCitation}** (${item.sourceType})")
+                appendLine("  - Takeaways: ${item.keyTakeaways}")
+                if (item.url.isNotBlank()) {
+                    appendLine("  - Link: ${item.url}")
+                }
+            }
+        }
+        appendLine()
+        appendLine("## 5. OSCOLA Footnotes & Tables")
+        appendLine()
+        appendLine("### Numbered OSCOLA Footnotes")
+        result.oscolaFootnotes.forEachIndexed { idx, fn ->
+            appendLine("${idx + 1}. $fn")
+        }
+        appendLine()
+        appendLine("### Table of Cases")
+        result.tableOfCases.forEach { c -> appendLine("- $c") }
+        appendLine()
+        appendLine("### Table of Legislation")
+        result.tableOfLegislation.forEach { l -> appendLine("- $l") }
+
+        if (result.groundingSources.isNotEmpty()) {
+            appendLine()
+            appendLine("## Verified Federated & Grounding Sources")
+            result.groundingSources.forEach { src ->
+                appendLine("- [${src.title}](${src.url})")
+            }
+        }
+    }
+
+    fun buildOscolaTablesClipboardText(result: LegalResearchResult): String = buildString {
+        appendLine("NUMBERED OSCOLA FOOTNOTES")
+        result.oscolaFootnotes.forEachIndexed { idx, fn ->
+            appendLine("${idx + 1}. $fn")
+        }
+        appendLine()
+        appendLine("TABLE OF CASES")
+        result.tableOfCases.forEach { appendLine(it) }
+        appendLine()
+        appendLine("TABLE OF LEGISLATION")
+        result.tableOfLegislation.forEach { appendLine(it) }
+    }.trim()
+}

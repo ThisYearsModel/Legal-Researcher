@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">EW Legal</string>
+    <string name="workstation_title">E&amp;W Legal Workstation</string>
+    <string name="workstation_subtitle">Stare Decisis · OSCOLA 4th Ed.</string>
+    <string name="disclaimer_banner_text">AI-assisted legal research tool. Always verify citations, subsequent judicial treatment, and statutory currency against official law reports before relying on them in court or formal academic submissions.</string>
+    <string name="query_input_label">Legal problem, factual scenario, or research question</string>
+    <string name="query_input_placeholder">Describe the facts, jurisdiction issue, statute, or legal question in plain English…</string>
+    <string name="action_research_authorities">Research Authorities</string>
+    <string name="action_copy_oscola">Copy OSCOLA</string>
+    <string name="action_copy_all">Copy All</string>
+    <string name="action_download_md">Download Research Pack (.md)</string>
+    <string name="cd_open_controls">Open workspace controls</string>
+    <string name="cd_clear_query">Clear query text</string>
+    <string name="cd_open_external_link">Open official source in browser</string>
+</resources>

@@ -1,0 +1,772 @@
+package com.example.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Balance
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.R
+import com.example.model.ByokSettings
+import com.example.model.LegalResearchResult
+import com.example.model.ResearchUiState
+import com.example.model.WorkspaceConfig
+import com.example.ui.components.ApplicableLegislationTab
+import com.example.ui.components.ByokSettingsDialog
+import com.example.ui.components.CommentaryTab
+import com.example.ui.components.DisclaimerBanner
+import com.example.ui.components.HierarchicalAuthoritiesTab
+import com.example.ui.components.OscolaTablesTab
+import com.example.ui.components.PipelineProgressCard
+import com.example.ui.components.RecentSearchesBottomSheet
+import com.example.ui.components.StageAFramingCard
+import com.example.ui.components.StructuredAnalysisTab
+import com.example.ui.components.WorkspaceControlsContent
+import com.example.ui.components.stripOscolaMarkdown
+import com.example.ui.theme.CautionCitatorBg
+import com.example.ui.theme.CautionCitatorBorder
+import com.example.ui.theme.CautionCitatorFg
+import com.example.ui.theme.InnsNavy
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LegalWorkstationScreen(
+    viewModel: LegalResearchViewModel = viewModel()
+) {
+    val config by viewModel.workspaceConfig.collectAsStateWithLifecycle()
+    val byokSettings by viewModel.byokSettings.collectAsStateWithLifecycle()
+    val recentSearches by viewModel.recentSearches.collectAsStateWithLifecycle()
+    val queryText by viewModel.queryText.collectAsStateWithLifecycle()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val selectedTabIndex by viewModel.selectedTabIndex.collectAsStateWithLifecycle()
+
+    val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+
+    var showSettingsModal by rememberSaveable { mutableStateOf(false) }
+    var showRecentSearchesSheet by rememberSaveable { mutableStateOf(false) }
+    var pendingMarkdownExport by remember { mutableStateOf<String?>(null) }
+
+    val exportMarkdownLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/markdown")
+    ) { uri ->
+        val content = pendingMarkdownExport
+        pendingMarkdownExport = null
+        if (uri != null && content != null) {
+            try {
+                context.contentResolver.openOutputStream(uri)?.use { stream ->
+                    stream.write(content.toByteArray(Charsets.UTF_8))
+                }
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar("Research pack saved as Markdown (.md).")
+                }
+            } catch (e: Exception) {
+                Toast.makeText(context, "Unable to write Markdown file.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun copyToClipboard(label: String, text: String) {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+        coroutineScope.launch {
+            snackbarHostState.showSnackbar("Copied $label to clipboard.")
+        }
+    }
+
+    if (showSettingsModal) {
+        ByokSettingsDialog(
+            currentSettings = byokSettings,
+            onDismiss = { showSettingsModal = false },
+            onSave = { key, proxy ->
+                viewModel.saveByokSettings(key, proxy)
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar(
+                        if (key.isNotBlank()) "BYOK API key saved locally on-device."
+                        else "Using built-in Firebase AI Logic."
+                    )
+                }
+            }
+        )
+    }
+
+    if (showRecentSearchesSheet) {
+        RecentSearchesBottomSheet(
+            recentSearches = recentSearches,
+            onDismiss = { showRecentSearchesSheet = false },
+            onSelectSearch = { key -> viewModel.openRecentSearch(key) },
+            onDeleteSearch = { key -> viewModel.deleteRecentSearch(key) },
+            onClearAll = { viewModel.clearRecentSearches() }
+        )
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isExpandedLayout = maxWidth >= 840.dp
+
+        val mainWorkspaceContent: @Composable (Boolean) -> Unit = { showDrawerButton ->
+            Scaffold(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .imePadding(),
+                containerColor = MaterialTheme.colorScheme.background,
+                contentWindowInsets = WindowInsets.safeDrawing,
+                snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                topBar = {
+                    TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = InnsNavy,
+                            titleContentColor = Color.White,
+                            navigationIconContentColor = Color.White,
+                            actionIconContentColor = Color.White
+                        ),
+                        navigationIcon = {
+                            if (showDrawerButton) {
+                                IconButton(
+                                    onClick = {
+                                        coroutineScope.launch { drawerState.open() }
+                                    },
+                                    modifier = Modifier.testTag("drawer_toggle_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Menu,
+                                        contentDescription = stringResource(R.string.cd_open_controls)
+                                    )
+                                }
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Balance,
+                                    contentDescription = null,
+                                    modifier = Modifier.padding(start = 16.dp, end = 8.dp)
+                                )
+                            }
+                        },
+                        title = {
+                            Column {
+                                Text(
+                                    text = stringResource(R.string.workstation_title),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = stringResource(R.string.workstation_subtitle),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.8f),
+                                    maxLines = 1
+                                )
+                            }
+                        },
+                        actions = {
+                            IconButton(
+                                onClick = { showRecentSearchesSheet = true },
+                                modifier = Modifier.testTag("recent_searches_button")
+                            ) {
+                                if (recentSearches.isNotEmpty()) {
+                                    BadgedBox(
+                                        badge = {
+                                            Badge {
+                                                Text(recentSearches.size.toString())
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.History,
+                                            contentDescription = "Open recent searches offline cache"
+                                        )
+                                    }
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.History,
+                                        contentDescription = "Open recent searches offline cache"
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { showSettingsModal = true },
+                                modifier = Modifier.testTag("byok_settings_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Settings,
+                                    contentDescription = "Open BYOK and feed settings"
+                                )
+                            }
+                        }
+                    )
+                }
+            ) { innerPadding ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    DisclaimerBanner()
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 900.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            ActiveConfigSummaryBar(
+                                config = config,
+                                byok = byokSettings,
+                                showConfigureAction = showDrawerButton,
+                                onOpenControls = {
+                                    coroutineScope.launch { drawerState.open() }
+                                }
+                            )
+
+                            QueryInputCard(
+                                queryText = queryText,
+                                isRunning = uiState is ResearchUiState.Running,
+                                sampleScenarios = viewModel.sampleScenarios,
+                                onQueryChange = viewModel::onQueryChange,
+                                onSelectScenario = viewModel::selectSampleScenario,
+                                onSubmit = {
+                                    focusManager.clearFocus()
+                                    viewModel.submitResearch(forceRefresh = false)
+                                }
+                            )
+
+                            when (val state = uiState) {
+                                is ResearchUiState.Idle -> {
+                                    WelcomeWorkstationCard()
+                                }
+
+                                is ResearchUiState.Running -> {
+                                    PipelineProgressCard(
+                                        stage = state.stage,
+                                        onCancel = viewModel::cancelResearch
+                                    )
+                                    state.partialFraming?.let { framing ->
+                                        StageAFramingCard(framing = framing)
+                                    }
+                                }
+
+                                is ResearchUiState.Error -> {
+                                    state.partialFraming?.let { framing ->
+                                        StageAFramingCard(framing = framing)
+                                    }
+                                    ErrorBannerCard(
+                                        message = state.message,
+                                        onRetry = { viewModel.submitResearch(forceRefresh = true) }
+                                    )
+                                }
+
+                                is ResearchUiState.Success -> {
+                                    StageAFramingCard(framing = state.result.framing)
+                                    TabbedResearchOutput(
+                                        result = state.result,
+                                        selectedTabIndex = selectedTabIndex,
+                                        onSelectTab = viewModel::selectTab,
+                                        onRefreshLive = { viewModel.submitResearch(forceRefresh = true) },
+                                        onCopyOscola = { citation ->
+                                            copyToClipboard("OSCOLA citation", citation)
+                                        },
+                                        onCopyText = { label, text ->
+                                            copyToClipboard(label, text)
+                                        },
+                                        onCopyAllOscola = {
+                                            val all = viewModel.buildOscolaTablesCopyText(state.result)
+                                            copyToClipboard("OSCOLA Footnotes & Tables", all)
+                                        },
+                                        onDownloadMarkdown = {
+                                            pendingMarkdownExport = viewModel.buildMarkdownExport(state.result)
+                                            exportMarkdownLauncher.launch("ew-legal-research-pack.md")
+                                        },
+                                        onEnableBailii = { viewModel.setBailiiAndTna(true) },
+                                        onEnableLegislation = { viewModel.setLegislationGovUk(true) },
+                                        onEnableCommentary = { viewModel.setOpenAccessCommentary(true) }
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(16.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isExpandedLayout) {
+            Row(modifier = Modifier.fillMaxSize()) {
+                Surface(
+                    modifier = Modifier
+                        .width(310.dp)
+                        .fillMaxHeight(),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    WorkspaceControlsContent(
+                        config = config,
+                        onSelectMode = viewModel::setResearchMode,
+                        onSelectJurisdiction = viewModel::setJurisdictionScope,
+                        onToggleBailii = viewModel::setBailiiAndTna,
+                        onToggleLegislation = viewModel::setLegislationGovUk,
+                        onToggleCommentary = viewModel::setOpenAccessCommentary,
+                        onToggleDeepAnalysisPro = viewModel::setDeepAnalysisPro,
+                        modifier = Modifier.padding(top = 12.dp)
+                    )
+                }
+                Box(modifier = Modifier.weight(1f)) {
+                    mainWorkspaceContent(false)
+                }
+            }
+        } else {
+            ModalNavigationDrawer(
+                drawerState = drawerState,
+                drawerContent = {
+                    ModalDrawerSheet(
+                        modifier = Modifier.widthIn(max = 330.dp),
+                        drawerContainerColor = MaterialTheme.colorScheme.background
+                    ) {
+                        WorkspaceControlsContent(
+                            config = config,
+                            onSelectMode = viewModel::setResearchMode,
+                            onSelectJurisdiction = viewModel::setJurisdictionScope,
+                            onToggleBailii = viewModel::setBailiiAndTna,
+                            onToggleLegislation = viewModel::setLegislationGovUk,
+                            onToggleCommentary = viewModel::setOpenAccessCommentary,
+                            onToggleDeepAnalysisPro = viewModel::setDeepAnalysisPro
+                        )
+                    }
+                }
+            ) {
+                mainWorkspaceContent(true)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ActiveConfigSummaryBar(
+    config: WorkspaceConfig,
+    byok: ByokSettings,
+    showConfigureAction: Boolean,
+    onOpenControls: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        shape = MaterialTheme.shapes.small
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            FlowRow(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                StatusPill(label = config.researchMode.shortLabel)
+                StatusPill(label = config.jurisdictionScope.shortLabel)
+                StatusPill(
+                    label = if (config.deepAnalysisPro) "Pro Deep Analysis" else "Flash (Free/Fast)"
+                )
+                StatusPill(
+                    label = if (byok.isByokActive) "BYOK Key Active" else "Built-in Gemini"
+                )
+            }
+            if (showConfigureAction) {
+                OutlinedButton(
+                    onClick = onOpenControls,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Tune,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Controls")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusPill(label: String) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        shape = MaterialTheme.shapes.extraSmall
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun QueryInputCard(
+    queryText: String,
+    isRunning: Boolean,
+    sampleScenarios: List<SampleLegalScenario>,
+    onQueryChange: (String) -> Unit,
+    onSelectScenario: (SampleLegalScenario) -> Unit,
+    onSubmit: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        shape = MaterialTheme.shapes.medium
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "Legal Story & Authority Query",
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+
+            OutlinedTextField(
+                value = queryText,
+                onValueChange = onQueryChange,
+                label = { Text(stringResource(R.string.query_input_label)) },
+                placeholder = { Text(stringResource(R.string.query_input_placeholder)) },
+                minLines = 4,
+                maxLines = 8,
+                trailingIcon = {
+                    if (queryText.isNotEmpty() && !isRunning) {
+                        IconButton(onClick = { onQueryChange("") }) {
+                            Icon(
+                                imageVector = Icons.Default.Clear,
+                                contentDescription = stringResource(R.string.cd_clear_query)
+                            )
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("query_input_field")
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "SAMPLE FACTUAL SCENARIOS",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    sampleScenarios.forEachIndexed { idx, scenario ->
+                        AssistChip(
+                            onClick = { onSelectScenario(scenario) },
+                            label = {
+                                Text(
+                                    text = scenario.title,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.AutoAwesome,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            modifier = Modifier.testTag("sample_scenario_$idx")
+                        )
+                    }
+                }
+            }
+
+            Button(
+                onClick = onSubmit,
+                enabled = !isRunning && queryText.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 50.dp)
+                    .testTag("research_authorities_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Search,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = stringResource(R.string.action_research_authorities),
+                    style = MaterialTheme.typography.labelLarge
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WelcomeWorkstationCard() {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        shape = MaterialTheme.shapes.medium
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Three-Sweep Federated Legal Research Pipeline",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.primary
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            PipelineOverviewRow("Issue Spotter", "Extracts chronological facts, legal doctrines, Limitation Act flags & 4 queries.")
+            PipelineOverviewRow("Sweep 1 (TNA)", "Fetches 2001–present official judgments from Find Case Law Atom feed.")
+            PipelineOverviewRow("Sweep 2 (Legislation)", "Queries legislation.gov.uk for UK Acts, Senedd Acts (asc/anaw) & SIs.")
+            PipelineOverviewRow("Sweep 3 (BAILII)", "Grounds pre-2001 common-law landmarks & open-access UK commentary, then ranks stare decisis & OSCOLA.")
+        }
+    }
+}
+
+@Composable
+private fun PipelineOverviewRow(label: String, detail: String) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.primaryContainer,
+            shape = MaterialTheme.shapes.extraSmall
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+            )
+        }
+        Text(
+            text = detail,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun ErrorBannerCard(
+    message: String,
+    onRetry: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = CautionCitatorBg,
+        border = BorderStroke(1.dp, CautionCitatorBorder),
+        shape = MaterialTheme.shapes.medium
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Research Error",
+                style = MaterialTheme.typography.titleMedium,
+                color = CautionCitatorFg
+            )
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = CautionCitatorFg
+            )
+            OutlinedButton(
+                onClick = onRetry,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text("Retry Research")
+            }
+        }
+    }
+}
+
+@Composable
+private fun TabbedResearchOutput(
+    result: LegalResearchResult,
+    selectedTabIndex: Int,
+    onSelectTab: (Int) -> Unit,
+    onRefreshLive: () -> Unit,
+    onCopyOscola: (String) -> Unit,
+    onCopyText: (String, String) -> Unit,
+    onCopyAllOscola: () -> Unit,
+    onDownloadMarkdown: () -> Unit,
+    onEnableBailii: () -> Unit,
+    onEnableLegislation: () -> Unit,
+    onEnableCommentary: () -> Unit
+) {
+    val tabTitles = listOf(
+        "Legal Analysis",
+        "Authorities (${result.cases.size})",
+        "Legislation (${result.statutes.size})",
+        "Commentary (${result.commentary.size})",
+        "OSCOLA Tables"
+    )
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            shape = MaterialTheme.shapes.small
+        ) {
+            ScrollableTabRow(
+                selectedTabIndex = selectedTabIndex,
+                containerColor = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.primary,
+                edgePadding = 8.dp
+            ) {
+                tabTitles.forEachIndexed { index, title ->
+                    Tab(
+                        selected = selectedTabIndex == index,
+                        onClick = { onSelectTab(index) },
+                        modifier = Modifier.testTag("output_tab_$index"),
+                        text = {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1
+                            )
+                        }
+                    )
+                }
+            }
+        }
+
+        when (selectedTabIndex) {
+            0 -> StructuredAnalysisTab(
+                result = result,
+                onRefreshLive = onRefreshLive
+            )
+            1 -> HierarchicalAuthoritiesTab(
+                result = result,
+                onCopyOscola = { citation -> onCopyOscola(stripOscolaMarkdown(citation)) },
+                onEnableBailii = onEnableBailii
+            )
+            2 -> ApplicableLegislationTab(
+                result = result,
+                onCopyOscola = { citation -> onCopyOscola(stripOscolaMarkdown(citation)) },
+                onEnableLegislation = onEnableLegislation
+            )
+            3 -> CommentaryTab(
+                result = result,
+                onCopyOscola = { citation -> onCopyOscola(stripOscolaMarkdown(citation)) },
+                onEnableCommentary = onEnableCommentary
+            )
+            4 -> OscolaTablesTab(
+                result = result,
+                onCopyText = onCopyText,
+                onCopyAll = onCopyAllOscola,
+                onDownloadMarkdown = onDownloadMarkdown
+            )
+        }
+    }
+}
