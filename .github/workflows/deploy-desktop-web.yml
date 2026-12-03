@@ -43,15 +43,30 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Configure Pages
+        id: pages
+        continue-on-error: true
         uses: actions/configure-pages@v5
-        with:
-          enablement: true
 
       - name: Upload desktop-web static artifact
+        if: steps.pages.outcome == 'success'
         uses: actions/upload-pages-artifact@v3
         with:
           path: desktop-web
 
       - name: Deploy to GitHub Pages
         id: deployment
+        if: steps.pages.outcome == 'success'
         uses: actions/deploy-pages@v4
+
+      - name: Pages skipped notice (Enable GitHub Pages once in Settings)
+        if: steps.pages.outcome != 'success'
+        run: |
+          echo "### GitHub Pages Not Enabled Yet" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "GitHub does not allow \`GITHUB_TOKEN\` to initialize a Pages site automatically. Enable it once in your repository:" >> "$GITHUB_STEP_SUMMARY"
+          echo "1. Open your GitHub repo **Settings → Pages**." >> "$GITHUB_STEP_SUMMARY"
+          echo "2. Under **Build and deployment → Source**, choose **GitHub Actions**." >> "$GITHUB_STEP_SUMMARY"
+          echo "3. Under **Settings → Actions → General → Workflow permissions**, ensure **Read and write permissions** is selected and re-run this workflow." >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "**Your Desktop Web app is still ready!** Download \`ew-legal-desktop-web\` from **Artifacts** above, unzip it, and open \`index.html\` in your browser." >> "$GITHUB_STEP_SUMMARY"
+          echo "Pages deployment skipped until Settings -> Pages -> Source is set to GitHub Actions; ZIP artifact is ready."

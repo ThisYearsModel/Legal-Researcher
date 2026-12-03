@@ -234,7 +234,11 @@
           <input id="openAiBaseUrlInput" type="url" placeholder="http://localhost:11434/v1" />
 
           <label class="field-label" for="openAiModelInput">Model ID</label>
-          <input id="openAiModelInput" type="text" placeholder="llama3.1:8b" />
+          <div style="display:flex;gap:8px;align-items:center;">
+            <input id="openAiModelInput" type="text" placeholder="openai/gpt-oss-120b or llama3.1:8b" style="flex:1;" />
+            <button type="button" class="chip-btn" id="loadOpenAiModelsBtn">Load Live Models</button>
+          </div>
+          <div id="liveOpenAiModelsRow" class="preset-row" style="margin-top:6px;"></div>
 
           <label class="field-label" for="openAiApiKeyInput">API Key (Optional for Local Ollama/LM Studio)</label>
           <input id="openAiApiKeyInput" type="password" placeholder="Leave blank for local Ollama / LM Studio" autocomplete="off" />

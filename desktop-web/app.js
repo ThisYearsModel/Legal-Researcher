@@ -612,9 +612,23 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
   "tableOfLegislation": ["..."]
 }`;
 
-    const sendReq = async (useResponseFormat) => {
+    const resolveModelsUrl = (raw) => {
+      const clean = String(raw || '').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '');
+      if (clean.endsWith('/models')) return clean;
+      if (clean.endsWith('/v1')) return `${clean}/models`;
+      return `${clean}/v1/models`;
+    };
+
+    const resolveChatUrl = (raw) => {
+      const clean = String(raw || '').trim().replace(/\/+$/, '');
+      if (clean.endsWith('/chat/completions')) return clean;
+      if (clean.endsWith('/v1')) return `${clean}/chat/completions`;
+      return `${clean}/v1/chat/completions`;
+    };
+
+    const sendReq = async (targetModel, useResponseFormat) => {
       const payload = {
-        model: modelName,
+        model: targetModel,
         messages: [
           { role: 'system', content: `${SYSTEM_INSTRUCTION}\n\n${jsonSchemaHint}` },
           { role: 'user', content: prompt }
@@ -622,7 +636,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         temperature: 0.2
       };
       if (useResponseFormat) payload.response_format = { type: 'json_object' };
-      return fetch(`${baseUrl}/chat/completions`, {
+      return fetch(resolveChatUrl(baseUrl), {
         method: 'POST',
         signal,
         headers,
@@ -630,11 +644,34 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       });
     };
 
-    let res = await sendReq(true);
-    if (res.status === 400) {
-      res = await sendReq(false);
+    const invokeWithFormatFallback = async (targetModel) => {
+      let resp = await sendReq(targetModel, true);
+      let bodyData = await resp.json().catch(() => ({}));
+      const msgLower = String(bodyData?.error?.message || '').toLowerCase();
+      const missingModel = msgLower.includes('does not exist') || msgLower.includes('model_not_found');
+      if ((resp.status === 400 || resp.status === 422) && !missingModel) {
+        resp = await sendReq(targetModel, false);
+        bodyData = await resp.json().catch(() => ({}));
+      }
+      return { resp, bodyData };
+    };
+
+    let activeModel = modelName;
+    let { resp: res, bodyData: data } = await invokeWithFormatFallback(activeModel);
+    const errText = String(data?.error?.message || '').toLowerCase();
+    const isModel404 = res.status === 404 || (res.status === 400 && (errText.includes('does not exist') || errText.includes('model_not_found')));
+
+    if (isModel404) {
+      const liveModels = await fetchOpenAiModels({ baseUrl: resolveModelsUrl(baseUrl), apiKey, signal }).catch(() => []);
+      const fallback = liveModels.find((m) => m.toLowerCase() !== String(modelName || '').trim().toLowerCase());
+      if (fallback) {
+        activeModel = fallback;
+        ({ resp: res, bodyData: data } = await invokeWithFormatFallback(activeModel));
+      } else if (liveModels.length > 0) {
+        throw new Error(`Model '${modelName}' is unavailable. Available models: ${liveModels.slice(0, 6).join(', ')}`);
+      }
     }
-    const data = await res.json().catch(() => ({}));
+
     if (!res.ok) {
       const msg = data?.error?.message || `HTTP ${res.status} from OpenAI-compatible API`;
       const err = new Error(msg);
@@ -647,8 +684,37 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       parsed: extractJsonObject(content),
       webSearchQueries: [],
       groundingSources: [],
-      modelUsed: `${modelName} (OpenAI-Compat)`
+      modelUsed: activeModel === modelName ? `${activeModel} (OpenAI-Compat)` : `${activeModel} (Auto-Selected)`
     };
+  }
+
+  async function fetchOpenAiModels({ baseUrl, apiKey, signal }) {
+    const clean = String(baseUrl || '').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '');
+    if (!isSafeHttpUrl(clean)) {
+      throw new Error('Invalid Base URL. Must start with http:// or https://.');
+    }
+    const modelsUrl = clean.endsWith('/models') ? clean : (clean.endsWith('/v1') ? `${clean}/models` : `${clean}/v1/models`);
+    const headers = {};
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+    const res = await fetch(modelsUrl, { method: 'GET', signal, headers });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error?.message || `HTTP ${res.status} from ${modelsUrl}`);
+    }
+    const blocked = ['whisper', 'tts', 'prompt-guard', 'safeguard', 'llama-guard', 'embed', 'rerank', 'moderation', 'dall-e', 'transcribe'];
+    const ids = (Array.isArray(data?.data) ? data.data : [])
+      .map((item) => String(item?.id || '').trim())
+      .filter((id) => id && !blocked.some((b) => id.toLowerCase().includes(b)));
+    const rank = (id) => {
+      const l = id.toLowerCase();
+      if (l.includes('gpt-oss-120b')) return 0;
+      if (l.includes('qwen')) return 1;
+      if (l.includes('llama-4') || l.includes('llama-3.3')) return 2;
+      if (l.includes('gpt-oss-20b')) return 3;
+      if (l.includes('llama')) return 4;
+      return 10;
+    };
+    return [...new Set(ids)].sort((a, b) => rank(a) - rank(b));
   }
 
   function deduplicateAndRankCases(cases) {
@@ -1458,15 +1524,51 @@ REQUIREMENTS:
       el('openAiBaseUrlInput').value = 'http://localhost:11434/v1';
       el('openAiModelInput').value = 'llama3.1:8b';
       el('openAiApiKeyInput').value = '';
+      el('liveOpenAiModelsRow').innerHTML = '';
     };
     el('presetLmStudioBtn').onclick = () => {
       el('openAiBaseUrlInput').value = 'http://localhost:1234/v1';
       el('openAiModelInput').value = 'local-model';
       el('openAiApiKeyInput').value = '';
+      el('liveOpenAiModelsRow').innerHTML = '';
     };
     el('presetGroqBtn').onclick = () => {
       el('openAiBaseUrlInput').value = 'https://api.groq.com/openai/v1';
-      el('openAiModelInput').value = 'llama-3.3-70b-versatile';
+      el('openAiModelInput').value = 'openai/gpt-oss-120b';
+      el('liveOpenAiModelsRow').innerHTML = '';
+    };
+    el('loadOpenAiModelsBtn').onclick = async () => {
+      const btn = el('loadOpenAiModelsBtn');
+      const row = el('liveOpenAiModelsRow');
+      btn.disabled = true;
+      btn.textContent = 'Loading...';
+      row.innerHTML = '';
+      try {
+        const models = await fetchOpenAiModels({
+          baseUrl: el('openAiBaseUrlInput').value.trim(),
+          apiKey: el('openAiApiKeyInput').value.trim()
+        });
+        if (models.length === 0) {
+          showToast('No chat models returned from /models.');
+        } else {
+          if (!models.includes(el('openAiModelInput').value.trim())) {
+            el('openAiModelInput').value = models[0];
+          }
+          models.slice(0, 8).forEach((modelId) => {
+            const chip = document.createElement('button');
+            chip.type = 'button';
+            chip.className = 'chip-btn';
+            chip.textContent = modelId;
+            chip.onclick = () => { el('openAiModelInput').value = modelId; };
+            row.appendChild(chip);
+          });
+        }
+      } catch (err) {
+        showToast(err.message || 'Failed to load models.');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Load Live Models';
+      }
     };
 
     const openModal = () => {

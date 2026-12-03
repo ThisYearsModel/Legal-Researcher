@@ -101,6 +101,32 @@ class LegalResearchUnitTest {
     }
 
     @Test
+    fun `openAiClient resolves models URLs and ranks chat models ahead of guard and whisper`() {
+        val client = OpenAiCompatibleRestClient()
+        assertEquals(
+            "https://api.groq.com/openai/v1/models",
+            client.resolveModelsUrl("https://api.groq.com/openai/v1")
+        )
+        assertEquals(
+            "http://127.0.0.1:11434/v1/models",
+            client.resolveModelsUrl("http://127.0.0.1:11434/v1/chat/completions")
+        )
+        val ranked = client.filterAndRankChatModels(
+            listOf(
+                "whisper-large-v3",
+                "meta-llama/llama-prompt-guard-2-22m",
+                "openai/gpt-oss-20b",
+                "openai/gpt-oss-120b",
+                "qwen/qwen3.8-27b"
+            )
+        )
+        assertEquals(
+            listOf("openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"),
+            ranked
+        )
+    }
+
+    @Test
     fun `byokSettings provider flags isolate Gemini BYOK and Local Ollama`() {
         val localSettings = ByokSettings(
             provider = AiEngineProvider.OPENAI_COMPATIBLE,

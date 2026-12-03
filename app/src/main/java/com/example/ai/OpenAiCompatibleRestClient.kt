@@ -37,7 +37,7 @@ class OpenAiCompatibleRestClient {
     ): OpenAiCompatResponse = withContext(Dispatchers.IO) {
         val cleanModel = modelName.trim()
         if (cleanModel.isEmpty()) {
-            throw IOException("Please specify a Local AI / OpenAI-compatible Model ID (for example, llama3.1:8b).")
+            throw IOException("Please specify a Local AI / OpenAI-compatible Model ID (for example, openai/gpt-oss-120b or llama3.1:8b).")
         }
 
         val endpoint = resolveChatCompletionsUrl(baseUrl)
@@ -100,9 +100,9 @@ class OpenAiCompatibleRestClient {
             )
         }
 
-        fun executeCall(includeResponseFormat: Boolean): Pair<Int, String> {
+        fun executeCall(targetModel: String, includeResponseFormat: Boolean): Pair<Int, String> {
             val payload = JSONObject().apply {
-                put("model", cleanModel)
+                put("model", targetModel)
                 put("temperature", 0.2)
                 put(
                     "messages",
@@ -131,12 +131,40 @@ class OpenAiCompatibleRestClient {
             }
         }
 
-        var (code, rawBody) = executeCall(includeResponseFormat = true)
-        if (code == 400 || code == 422) {
-            Log.w(TAG, "Server rejected response_format=json_object (HTTP $code); retrying plain JSON prompt")
-            val retry = executeCall(includeResponseFormat = false)
-            code = retry.first
-            rawBody = retry.second
+        fun invokeWithResponseFormatFallback(targetModel: String): Pair<Int, String> {
+            var (code, body) = executeCall(targetModel, includeResponseFormat = true)
+            val looksLikeModelMissing = body.contains("does not exist", ignoreCase = true) ||
+                body.contains("model_not_found", ignoreCase = true)
+            if ((code == 400 || code == 422) && !looksLikeModelMissing) {
+                Log.w(TAG, "Server rejected response_format=json_object (HTTP $code); retrying plain JSON prompt")
+                val retry = executeCall(targetModel, includeResponseFormat = false)
+                code = retry.first
+                body = retry.second
+            }
+            return code to body
+        }
+
+        var activeModel = cleanModel
+        var (code, rawBody) = invokeWithResponseFormatFallback(activeModel)
+
+        val isModelNotFound = code == 404 ||
+            (code == 400 && (rawBody.contains("does not exist", ignoreCase = true) ||
+                rawBody.contains("model_not_found", ignoreCase = true)))
+
+        if (isModelNotFound) {
+            val liveModels = runCatching { fetchAvailableModelsInternal(baseUrl, apiKey) }.getOrDefault(emptyList())
+            val fallbackModel = liveModels.firstOrNull { !it.equals(cleanModel, ignoreCase = true) }
+            if (fallbackModel != null) {
+                Log.w(TAG, "Model '$cleanModel' unavailable (HTTP $code); auto-switching to '$fallbackModel'")
+                activeModel = fallbackModel
+                val retry = invokeWithResponseFormatFallback(activeModel)
+                code = retry.first
+                rawBody = retry.second
+            } else if (liveModels.isNotEmpty()) {
+                throw IOException(
+                    "Model '$cleanModel' is unavailable on your account. Available models: ${liveModels.take(6).joinToString(", ")}"
+                )
+            }
         }
 
         if (code !in 200..299) {
@@ -161,10 +189,73 @@ class OpenAiCompatibleRestClient {
         }
 
         val extractedJson = extractJsonObjectString(content)
+        val modelLabel = if (activeModel == cleanModel) {
+            "Local/OpenAI · $activeModel"
+        } else {
+            "Local/OpenAI · $activeModel (Auto)"
+        }
         OpenAiCompatResponse(
             jsonText = extractedJson,
-            modelUsed = "Local/OpenAI · $cleanModel"
+            modelUsed = modelLabel
         )
+    }
+
+    suspend fun fetchAvailableModels(
+        baseUrl: String,
+        apiKey: String
+    ): List<String> = withContext(Dispatchers.IO) {
+        fetchAvailableModelsInternal(baseUrl, apiKey)
+    }
+
+    private fun fetchAvailableModelsInternal(
+        baseUrl: String,
+        apiKey: String
+    ): List<String> {
+        val modelsEndpoint = resolveModelsUrl(baseUrl)
+        val reqBuilder = Request.Builder()
+            .url(modelsEndpoint)
+            .get()
+        val trimmedKey = apiKey.trim()
+        if (trimmedKey.isNotEmpty()) {
+            reqBuilder.header("Authorization", "Bearer $trimmedKey")
+        }
+        val (code, rawBody) = httpClient.newCall(reqBuilder.build()).execute().use { response ->
+            response.code to response.body?.string().orEmpty()
+        }
+        if (code !in 200..299) {
+            val apiMsg = runCatching {
+                JSONObject(rawBody).optJSONObject("error")?.optString("message").orEmpty()
+            }.getOrDefault("")
+            throw IOException(apiMsg.ifBlank { "HTTP $code from $modelsEndpoint" })
+        }
+        val data = JSONObject(rawBody).optJSONArray("data") ?: return emptyList()
+        val rawIds = (0 until data.length()).mapNotNull { i ->
+            data.optJSONObject(i)?.optString("id")?.trim()?.takeIf { it.isNotBlank() }
+        }
+        return filterAndRankChatModels(rawIds)
+    }
+
+    internal fun filterAndRankChatModels(rawIds: List<String>): List<String> {
+        val blockedHints = listOf(
+            "whisper", "tts", "prompt-guard", "safeguard", "llama-guard",
+            "embed", "rerank", "moderation", "dall-e", "transcribe"
+        )
+        val filtered = rawIds.distinct().filter { id ->
+            val lower = id.lowercase()
+            blockedHints.none { hint -> hint in lower }
+        }
+        return filtered.sortedBy { id ->
+            val lower = id.lowercase()
+            when {
+                "gpt-oss-120b" in lower -> 0
+                "qwen" in lower -> 1
+                "llama-4" in lower || "llama-3.3" in lower -> 2
+                "gpt-oss-20b" in lower -> 3
+                "llama" in lower -> 4
+                "deepseek" in lower || "gemma" in lower || "mistral" in lower -> 5
+                else -> 10
+            }
+        }
     }
 
     internal fun resolveChatCompletionsUrl(rawBaseUrl: String): String {
@@ -178,6 +269,25 @@ class OpenAiCompatibleRestClient {
             trimmed.endsWith("/chat/completions") -> trimmed
             trimmed.endsWith("/v1") -> "$trimmed/chat/completions"
             else -> "$trimmed/v1/chat/completions"
+        }
+    }
+
+    internal fun resolveModelsUrl(rawBaseUrl: String): String {
+        val trimmed = rawBaseUrl.trim().trimEnd('/')
+        if (!trimmed.startsWith("http://", ignoreCase = true) &&
+            !trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            throw IOException("Invalid Base URL '$rawBaseUrl'. It must start with http:// or https://.")
+        }
+        val withoutCompletions = if (trimmed.endsWith("/chat/completions")) {
+            trimmed.removeSuffix("/chat/completions")
+        } else {
+            trimmed
+        }
+        return when {
+            withoutCompletions.endsWith("/models") -> withoutCompletions
+            withoutCompletions.endsWith("/v1") -> "$withoutCompletions/models"
+            else -> "$withoutCompletions/v1/models"
         }
     }
 

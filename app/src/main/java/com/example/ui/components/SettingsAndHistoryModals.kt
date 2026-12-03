@@ -52,13 +52,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import com.example.ai.OpenAiCompatibleRestClient
 import com.example.model.AiEngineProvider
 import com.example.model.ByokSettings
 import com.example.model.RecentSearchSummary
 import com.example.ui.theme.StrongAuthorityBg
 import com.example.ui.theme.StrongAuthorityBorder
 import com.example.ui.theme.StrongAuthorityFg
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -81,6 +87,11 @@ fun ByokSettingsDialog(
     }
     var openAiApiKey by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.openAiApiKey) }
     var showKey by rememberSaveable { mutableStateOf(false) }
+    var discoveredModels by remember { mutableStateOf<List<String>>(emptyList()) }
+    var isFetchingModels by remember { mutableStateOf(false) }
+    var fetchModelsError by remember { mutableStateOf<String?>(null) }
+    val modalScope = rememberCoroutineScope()
+    val modelClient = remember { OpenAiCompatibleRestClient() }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -245,10 +256,12 @@ fun ByokSettingsDialog(
                         AssistChip(
                             onClick = {
                                 openAiBaseUrl = "http://127.0.0.1:11434/v1"
-                                if (openAiModel.isBlank() || openAiModel.contains("llama-3.3-70b-versatile")) {
+                                if (openAiModel.isBlank() || openAiModel.contains("gpt-oss") || openAiModel.contains("llama-3.3-70b-versatile")) {
                                     openAiModel = "llama3.1:8b"
                                 }
                                 openAiApiKey = ""
+                                discoveredModels = emptyList()
+                                fetchModelsError = null
                             },
                             label = { Text("Ollama on Phone") },
                             modifier = Modifier
@@ -261,6 +274,8 @@ fun ByokSettingsDialog(
                                 if (openAiModel.isBlank()) {
                                     openAiModel = "local-model"
                                 }
+                                discoveredModels = emptyList()
+                                fetchModelsError = null
                             },
                             label = { Text("LM Studio / LAN") },
                             modifier = Modifier
@@ -270,7 +285,9 @@ fun ByokSettingsDialog(
                         AssistChip(
                             onClick = {
                                 openAiBaseUrl = "https://api.groq.com/openai/v1"
-                                openAiModel = "llama-3.3-70b-versatile"
+                                openAiModel = "openai/gpt-oss-120b"
+                                discoveredModels = emptyList()
+                                fetchModelsError = null
                             },
                             label = { Text("Groq Cloud") },
                             modifier = Modifier
@@ -296,13 +313,90 @@ fun ByokSettingsDialog(
                     OutlinedTextField(
                         value = openAiModel,
                         onValueChange = { openAiModel = it },
-                        label = { Text("Model ID (exact name in Ollama)") },
-                        placeholder = { Text("llama3.1:8b or qwen2.5:3b") },
+                        label = { Text("Model ID (exact name in Ollama/Groq)") },
+                        placeholder = { Text("openai/gpt-oss-120b or llama3.1:8b") },
                         singleLine = true,
+                        supportingText = {
+                            Text("Unavailable models auto-switch to a live chat model when possible.")
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("openai_model_input")
                     )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                isFetchingModels = true
+                                fetchModelsError = null
+                                modalScope.launch {
+                                    val result = runCatching {
+                                        modelClient.fetchAvailableModels(openAiBaseUrl, openAiApiKey)
+                                    }
+                                    isFetchingModels = false
+                                    result.onSuccess { models ->
+                                        discoveredModels = models
+                                        if (models.isEmpty()) {
+                                            fetchModelsError = "No chat models returned from /models."
+                                        } else if (openAiModel.isBlank() || models.none { it.equals(openAiModel.trim(), ignoreCase = true) }) {
+                                            openAiModel = models.first()
+                                        }
+                                    }.onFailure { err ->
+                                        fetchModelsError = err.message ?: "Failed to load models."
+                                    }
+                                }
+                            },
+                            enabled = !isFetchingModels && openAiBaseUrl.isNotBlank(),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("load_live_models_button")
+                        ) {
+                            if (isFetchingModels) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Loading...")
+                            } else {
+                                Text("Load Live Models")
+                            }
+                        }
+                    }
+
+                    fetchModelsError?.let { errMsg ->
+                        Text(
+                            text = errMsg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+
+                    if (discoveredModels.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            discoveredModels.take(8).forEach { modelId ->
+                                FilterChip(
+                                    selected = openAiModel.trim().equals(modelId, ignoreCase = true),
+                                    onClick = { openAiModel = modelId },
+                                    label = {
+                                        Text(
+                                            text = modelId,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                )
+                            }
+                        }
+                    }
 
                     OutlinedTextField(
                         value = openAiApiKey,
