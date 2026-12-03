@@ -67,6 +67,12 @@ class LegalResearchRepository {
 
     private val atomClient = FederatedAtomSearchClient()
     private val byokClient = GeminiByokRestClient()
+    private val openAiClient = OpenAiCompatibleRestClient()
+    private val groundingBlockedKeys = mutableSetOf<String>()
+    private val proBlockedKeys = mutableSetOf<String>()
+
+    fun extractLocalSearchHints(query: String): IssueFraming =
+        atomClient.extractLocalSearchHints(query)
 
     private fun createFirebaseStructuredModel(
         modelName: String,
@@ -258,6 +264,32 @@ class LegalResearchRepository {
             corsProxyUrl = byok.corsProxyUrl
         )
 
+    suspend fun runSingleCallResearch(
+        query: String,
+        config: WorkspaceConfig,
+        byok: ByokSettings,
+        localHints: IssueFraming,
+        sweepsBundle: FederatedAtomSearchClient.FederatedSweepBundle,
+        firebaseAvailable: Boolean = true
+    ): LegalResearchResult {
+        val prompt = LegalSystemInstructions.buildSingleCallResearchPrompt(
+            query = query,
+            config = config,
+            localHints = localHints,
+            tnaFeedEntries = sweepsBundle.tnaEntries,
+            legislationFeedEntries = sweepsBundle.legislationEntries
+        )
+        return executeResearchPrompt(
+            prompt = prompt,
+            query = query,
+            config = config,
+            byok = byok,
+            fallbackFraming = localHints,
+            sweepsBundle = sweepsBundle,
+            firebaseAvailable = firebaseAvailable
+        )
+    }
+
     suspend fun runSweep3AndSynthesis(
         query: String,
         config: WorkspaceConfig,
@@ -273,23 +305,62 @@ class LegalResearchRepository {
             tnaFeedEntries = sweepsBundle.tnaEntries,
             legislationFeedEntries = sweepsBundle.legislationEntries
         )
+        return executeResearchPrompt(
+            prompt = prompt,
+            query = query,
+            config = config,
+            byok = byok,
+            fallbackFraming = framing,
+            sweepsBundle = sweepsBundle,
+            firebaseAvailable = firebaseAvailable
+        )
+    }
 
-        val inferenceResult = if (byok.isByokActive) {
-            runByokWithRouting(
-                apiKey = byok.apiKey,
-                deepAnalysisPro = config.deepAnalysisPro,
-                prompt = prompt
-            )
-        } else {
-            if (!firebaseAvailable) {
-                throw IllegalStateException(
-                    "Built-in Firebase AI is not configured in this APK build. Tap Settings (⚙) in the top bar and paste your Google AI Studio API key."
+    private suspend fun executeResearchPrompt(
+        prompt: String,
+        query: String,
+        config: WorkspaceConfig,
+        byok: ByokSettings,
+        fallbackFraming: IssueFraming,
+        sweepsBundle: FederatedAtomSearchClient.FederatedSweepBundle,
+        firebaseAvailable: Boolean
+    ): LegalResearchResult {
+        val inferenceResult = when {
+            byok.isOpenAiCompatibleActive -> {
+                val res = withTimeout(150_000L) {
+                    openAiClient.generateStructuredJson(
+                        baseUrl = byok.openAiBaseUrl,
+                        modelName = byok.openAiModel,
+                        apiKey = byok.openAiApiKey,
+                        systemInstruction = LegalSystemInstructions.CORE_SYSTEM_INSTRUCTION.trim(),
+                        prompt = prompt
+                    )
+                }
+                GroundedInferenceResult(
+                    jsonText = res.jsonText,
+                    webSearchQueries = emptyList(),
+                    groundingSources = emptyList(),
+                    modelUsed = res.modelUsed
                 )
             }
-            runFirebaseWithRouting(
-                deepAnalysisPro = config.deepAnalysisPro,
-                prompt = prompt
-            )
+            byok.isByokActive -> {
+                runByokWithRouting(
+                    apiKey = byok.apiKey,
+                    deepAnalysisPro = config.deepAnalysisPro,
+                    prompt = prompt
+                )
+            }
+            else -> {
+                if (!firebaseAvailable) {
+                    throw IllegalStateException(
+                        "Built-in Firebase AI is not configured in this APK build. Tap Settings (⚙) to enter a Google AI Studio key or switch to Local AI (Ollama on Phone)."
+                    )
+                }
+                runFirebaseWithRouting(
+                    deepAnalysisPro = config.deepAnalysisPro,
+                    prompt = prompt
+                )
+            }
         }
 
         if (inferenceResult.jsonText.isBlank()) {
@@ -297,6 +368,20 @@ class LegalResearchRepository {
         }
 
         val json = JSONObject(inferenceResult.jsonText)
+        val framingObj = json.optJSONObject("framing")
+        val framing = if (framingObj != null) {
+            IssueFraming(
+                chronologicalMaterialFacts = framingObj.optStringList("chronologicalMaterialFacts"),
+                legalDoctrinesAndIssues = framingObj.optStringList("legalDoctrinesAndIssues"),
+                causesOfActionAndProtections = framingObj.optStringList("causesOfActionAndProtections"),
+                limitationAlerts = framingObj.optStringList("limitationAlerts"),
+                statutorySearchQueries = framingObj.optStringList("statutorySearchQueries").take(2),
+                commonLawSearchQueries = framingObj.optStringList("commonLawSearchQueries").take(2),
+                statuteTitleKeywords = framingObj.optStringList("statuteTitleKeywords").take(3)
+            )
+        } else {
+            fallbackFraming
+        }
         val analysisSections = parseAnalysisSections(json.optJSONArray("analysisSections"))
 
         val rawCases = if (config.sourceToggles.bailiiAndTna) {
@@ -453,8 +538,11 @@ class LegalResearchRepository {
         deepAnalysisPro: Boolean,
         prompt: String
     ): GroundedInferenceResult {
-        val primaryModel = if (deepAnalysisPro) BYOK_PRO_MODEL else BYOK_FLASH_MODEL
+        val keyFingerprint = apiKey.trim().takeLast(8)
+        val usePro = deepAnalysisPro && !proBlockedKeys.contains(keyFingerprint)
+        val primaryModel = if (usePro) BYOK_PRO_MODEL else BYOK_FLASH_MODEL
         val fallbackModel = BYOK_FLASH_MODEL
+        val allowSearch = !groundingBlockedKeys.contains(keyFingerprint)
 
         suspend fun invokeByok(
             modelName: String,
@@ -474,37 +562,47 @@ class LegalResearchRepository {
                 jsonText = res.jsonText,
                 webSearchQueries = res.webSearchQueries,
                 groundingSources = res.groundingSources,
-                modelUsed = if (enableSearch) res.modelUsed else "${res.modelUsed} (No Grounding)",
+                modelUsed = if (enableSearch) res.modelUsed else "${res.modelUsed} (1-Call)",
                 groundingFallbackNote = fallbackNote
             )
         }
 
-        suspend fun invokeFlashWithSearchFallback(): GroundedInferenceResult = try {
-            withTimeout(FALLBACK_TIMEOUT_MS) {
-                invokeByok(modelName = fallbackModel, enableSearch = true)
-            }
-        } catch (e: ByokApiException) {
-            if (e.httpCode in setOf(400, 403, 429)) {
-                Log.w(TAG, "BYOK Google Search grounding unavailable (${e.httpCode}); retrying without google_search", e)
-                withTimeout(FALLBACK_TIMEOUT_MS) {
-                    invokeByok(
-                        modelName = fallbackModel,
-                        enableSearch = false,
-                        fallbackNote = "Note: Google Search Grounding was unavailable under this API key's current quota/plan (${e.message}). Authorities below were synthesised from live TNA / legislation.gov.uk feeds and model knowledge; verify neutral citations and links independently."
-                    )
-                }
-            } else {
-                throw e
+        suspend fun invokeFlashWithoutSearch(reasonMsg: String): GroundedInferenceResult {
+            groundingBlockedKeys.add(keyFingerprint)
+            return withTimeout(FALLBACK_TIMEOUT_MS) {
+                invokeByok(
+                    modelName = fallbackModel,
+                    enableSearch = false,
+                    fallbackNote = "Note: Google Search Grounding was skipped ($reasonMsg). Authorities were synthesised in 1-Call Quota-Saver mode from live TNA / legislation.gov.uk feeds and model knowledge; verify neutral citations independently."
+                )
             }
         }
 
-        if (!deepAnalysisPro) {
+        suspend fun invokeFlashWithSearchFallback(): GroundedInferenceResult {
+            if (!allowSearch) {
+                return invokeFlashWithoutSearch("grounding quota unavailable for this key")
+            }
+            return try {
+                withTimeout(FALLBACK_TIMEOUT_MS) {
+                    invokeByok(modelName = fallbackModel, enableSearch = true)
+                }
+            } catch (e: ByokApiException) {
+                if (e.httpCode in setOf(400, 403, 429)) {
+                    Log.w(TAG, "BYOK Google Search grounding unavailable (${e.httpCode}); switching to 1-call mode", e)
+                    invokeFlashWithoutSearch(e.message ?: "HTTP ${e.httpCode}")
+                } else {
+                    throw e
+                }
+            }
+        }
+
+        if (!usePro) {
             return invokeFlashWithSearchFallback()
         }
 
         return try {
             withTimeout(PRIMARY_TIMEOUT_MS) {
-                invokeByok(modelName = primaryModel, enableSearch = true)
+                invokeByok(modelName = primaryModel, enableSearch = allowSearch)
             }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
@@ -513,6 +611,7 @@ class LegalResearchRepository {
             throw e
         } catch (e: ByokApiException) {
             if (e.httpCode in setOf(400, 403, 404, 429, 503, 504)) {
+                proBlockedKeys.add(keyFingerprint)
                 invokeFlashWithSearchFallback()
             } else {
                 throw e

@@ -51,12 +51,31 @@ data class WorkspaceConfig(
     val deepAnalysisPro: Boolean = false
 )
 
+enum class AiEngineProvider(val displayName: String) {
+    GEMINI("Google Gemini API"),
+    OPENAI_COMPATIBLE("Local AI (Ollama on Phone) / OpenAI-Compatible");
+
+    companion object {
+        fun fromStored(value: String?): AiEngineProvider =
+            entries.firstOrNull { it.name == value } ?: GEMINI
+    }
+}
+
 data class ByokSettings(
+    val provider: AiEngineProvider = AiEngineProvider.GEMINI,
     val apiKey: String = "",
-    val corsProxyUrl: String = ""
+    val corsProxyUrl: String = "",
+    val openAiBaseUrl: String = "http://127.0.0.1:11434/v1",
+    val openAiModel: String = "llama3.1:8b",
+    val openAiApiKey: String = ""
 ) {
     val isByokActive: Boolean
-        get() = apiKey.isNotBlank()
+        get() = provider == AiEngineProvider.GEMINI && apiKey.isNotBlank()
+
+    val isOpenAiCompatibleActive: Boolean
+        get() = provider == AiEngineProvider.OPENAI_COMPATIBLE &&
+            openAiBaseUrl.isNotBlank() &&
+            openAiModel.isNotBlank()
 }
 
 enum class AuthorityCurrencyStatus(val badgeText: String) {

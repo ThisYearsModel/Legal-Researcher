@@ -124,8 +124,8 @@ class LegalResearchViewModel(application: Application) : AndroidViewModel(applic
         viewModelScope.launch { prefsRepo.setDeepAnalysisPro(enabled) }
     }
 
-    fun saveByokSettings(apiKey: String, corsProxyUrl: String) {
-        viewModelScope.launch { prefsRepo.saveByokSettings(apiKey, corsProxyUrl) }
+    fun saveByokSettings(settings: ByokSettings) {
+        viewModelScope.launch { prefsRepo.saveByokSettings(settings) }
     }
 
     fun cancelResearch() {
@@ -188,36 +188,24 @@ class LegalResearchViewModel(application: Application) : AndroidViewModel(applic
                     }
                 }
 
-                // Step 1: Fact-Pattern Issue Spotter
-                _uiState.value = ResearchUiState.Running(
-                    stage = PipelineStage.STAGE_A_ISSUE_SPOTTER,
-                    partialFraming = null
-                )
-                val framing = researchRepo.runIssueSpotter(
-                    query = query,
-                    config = config,
-                    byok = byok,
-                    firebaseAvailable = isFirebaseAvailable
-                )
-                currentFraming = framing
-
-                // Step 2: Parallel Federated Sweeps 1 & 2 (TNA Atom + legislation.gov.uk Atom)
+                // Step 1 & 2 (0 API tokens): Local keyword extraction + Parallel Federated Sweeps 1 & 2
+                val localHints = researchRepo.extractLocalSearchHints(query)
                 _uiState.value = ResearchUiState.Running(
                     stage = PipelineStage.STAGE_B_FEDERATED_SWEEPS,
-                    partialFraming = framing
+                    partialFraming = null
                 )
-                val sweepsBundle = researchRepo.runFederatedSweeps1And2(framing, config, byok)
+                val sweepsBundle = researchRepo.runFederatedSweeps1And2(localHints, config, byok)
 
-                // Step 3: Sweep 3 (BAILII pre-2001 & commentary via Grounding) + Deduplication & Synthesis
+                // Step 3 (1 Single AI Call): Fact-Pattern Issue Spotter + Sweep 3 Grounding + Synthesis
                 _uiState.value = ResearchUiState.Running(
                     stage = PipelineStage.STAGE_C_GROUNDED_SYNTHESIS,
-                    partialFraming = framing
+                    partialFraming = null
                 )
-                val result = researchRepo.runSweep3AndSynthesis(
+                val result = researchRepo.runSingleCallResearch(
                     query = query,
                     config = config,
                     byok = byok,
-                    framing = framing,
+                    localHints = localHints,
                     sweepsBundle = sweepsBundle,
                     firebaseAvailable = isFirebaseAvailable
                 )

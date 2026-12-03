@@ -1,9 +1,14 @@
 package com.example
 
 import com.example.ai.LegalResearchRepository
+import com.example.ai.OpenAiCompatibleRestClient
+import com.example.model.AiEngineProvider
 import com.example.model.AuthorityCurrencyStatus
+import com.example.model.ByokSettings
 import com.example.model.CaseAuthority
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LegalResearchUnitTest {
@@ -64,5 +69,47 @@ class LegalResearchUnitTest {
         assertEquals(1, ranked[0].tier)
         assertEquals("https://caselaw.nationalarchives.gov.uk/uksc/2015/67", ranked[0].url)
         assertEquals(2, ranked[1].tier)
+    }
+
+    @Test
+    fun `openAiClient resolves chat completions URLs cleanly`() {
+        val client = OpenAiCompatibleRestClient()
+        assertEquals(
+            "http://127.0.0.1:11434/v1/chat/completions",
+            client.resolveChatCompletionsUrl("http://127.0.0.1:11434")
+        )
+        assertEquals(
+            "http://127.0.0.1:11434/v1/chat/completions",
+            client.resolveChatCompletionsUrl("http://127.0.0.1:11434/v1/")
+        )
+        assertEquals(
+            "http://127.0.0.1:8080/v1/chat/completions",
+            client.resolveChatCompletionsUrl("http://127.0.0.1:8080/v1/chat/completions")
+        )
+    }
+
+    @Test
+    fun `openAiClient extracts JSON object from fenced markdown responses`() {
+        val client = OpenAiCompatibleRestClient()
+        val raw = """
+            Here is your legal research pack:
+            ```json
+            {"executiveSummary":"Silence is not acceptance."}
+            ```
+        """.trimIndent()
+        assertEquals("""{"executiveSummary":"Silence is not acceptance."}""", client.extractJsonObjectString(raw))
+    }
+
+    @Test
+    fun `byokSettings provider flags isolate Gemini BYOK and Local Ollama`() {
+        val localSettings = ByokSettings(
+            provider = AiEngineProvider.OPENAI_COMPATIBLE,
+            apiKey = "AIzaShouldBeIgnoredWhenLocalSelected",
+            openAiBaseUrl = "http://127.0.0.1:11434/v1",
+            openAiModel = "llama3.2:3b",
+            openAiApiKey = ""
+        )
+        assertTrue(localSettings.isOpenAiCompatibleActive)
+        assertFalse(localSettings.isByokActive)
     }
 }

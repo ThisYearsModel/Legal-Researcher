@@ -85,6 +85,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
 
     val researchPackSchema: Schema = Schema.obj(
         properties = mapOf(
+            "framing" to stageAFramingSchema,
             "executiveSummary" to Schema.string(
                 description = "High-level synthesis answering the legal query with OSCOLA citations"
             ),
@@ -260,6 +261,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         JSONObject().apply {
             put("type", "OBJECT")
             put("properties", JSONObject().apply {
+                put("framing", stageAFramingJsonSchema)
                 put("executiveSummary", JSONObject().put("type", "STRING"))
                 put("analysisFrameworkLabel", JSONObject().put("type", "STRING"))
                 put("analysisSections", JSONObject().put("type", "ARRAY").put("items", analysisSectionSchema))
@@ -272,6 +274,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
                 put("tableOfLegislation", stringArraySchema())
             })
             put("required", JSONArray(listOf(
+                "framing",
                 "executiveSummary",
                 "analysisFrameworkLabel",
                 "analysisSections",
@@ -403,5 +406,41 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         appendLine("- Neutral citation first, comma, best law report: *R (Miller) v Secretary of State for Exiting the European Union* [2017] UKSC 5, [2018] AC 61.")
         appendLine("- Never put a comma before statute year: Consumer Rights Act 2015, s 62(4).")
         appendLine("- Footnotes MUST end with a full stop; standalone citations, tableOfCases, and tableOfLegislation MUST NOT end with a full stop. Include all retrieved cases in oscolaFootnotes and tableOfCases.")
+    }
+
+    fun buildSingleCallResearchPrompt(
+        query: String,
+        config: WorkspaceConfig,
+        localHints: IssueFraming,
+        tnaFeedEntries: List<FederatedFeedEntry>,
+        legislationFeedEntries: List<FederatedFeedEntry>
+    ): String = buildString {
+        appendLine("Perform BOTH (A) the FACT-TO-ISSUE SPOTTER inside `framing` AND (B) SWEEP 3 (Historical pre-2001 BAILII cases + Open-Access Commentary via Google Search Grounding) + full Research Pack synthesis in ONE JSON response.")
+        appendLine()
+        appendLine("USER SCENARIO:")
+        appendLine(query.trim())
+        appendLine()
+        appendLine("LOCAL FEED HINTS:")
+        appendLine("- Query Hints: ${localHints.statutorySearchQueries.joinToString(" | ")}")
+        appendLine("- Statute Keywords: ${localHints.statuteTitleKeywords.joinToString(", ")}")
+        appendLine()
+        append(
+            buildSweep3AndSynthesisPrompt(
+                query = query,
+                config = config,
+                framing = localHints,
+                tnaFeedEntries = tnaFeedEntries,
+                legislationFeedEntries = legislationFeedEntries
+            )
+        )
+        appendLine()
+        appendLine("FRAMING REQUIREMENTS (`framing` object):")
+        appendLine("- chronologicalMaterialFacts: 3 to 6 crisp chronological material facts.")
+        appendLine("- legalDoctrinesAndIssues: specific English & Welsh legal doctrines triggered.")
+        appendLine("- causesOfActionAndProtections: causes of action, statutory protections & defences.")
+        appendLine("- limitationAlerts: Limitation Act 1980 or CPR deadline alerts.")
+        appendLine("- statutorySearchQueries: EXACTLY 2 modern statutory phrasing queries.")
+        appendLine("- commonLawSearchQueries: EXACTLY 2 classic English common-law queries.")
+        appendLine("- statuteTitleKeywords: 2 to 3 short Act-title keywords.")
     }
 }

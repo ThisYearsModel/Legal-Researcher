@@ -33,6 +33,47 @@ class FederatedAtomSearchClient {
         val legislationEntries: List<FederatedFeedEntry>
     )
 
+    fun extractLocalSearchHints(query: String): IssueFraming {
+        val stopWords = setOf(
+            "the", "and", "for", "with", "that", "this", "from", "what", "when", "where", "which",
+            "who", "whom", "whose", "into", "onto", "upon", "have", "has", "had", "were", "was",
+            "are", "will", "would", "could", "should", "can", "may", "might", "about", "after",
+            "before", "under", "over", "between", "against", "without", "within", "there", "their",
+            "them", "they", "then", "than", "also", "only", "just", "very", "some", "such", "other",
+            "local", "never", "days", "later", "years", "wrote", "added", "assuming", "assume", "mine",
+            "rights", "liabilities", "consequences", "whether", "claim", "separately", "posted"
+        )
+        val actRegex = Regex("""\b([A-Z][A-Za-z()'&\s-]{3,45}?\s+Act\s+\d{4})\b""")
+        val actKeywords = actRegex.findAll(query)
+            .map { it.groupValues[1].replace(Regex("""\s+Act\s+\d{4}$""", RegexOption.IGNORE_CASE), "").trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(3)
+            .toList()
+
+        val tokens = query
+            .replace(Regex("[^A-Za-z0-9\\s]"), " ")
+            .split(Regex("\\s+"))
+            .map { it.trim() }
+            .filter { it.length >= 4 && !stopWords.contains(it.lowercase()) }
+            .distinct()
+
+        val q1 = tokens.take(5).joinToString(" ").ifBlank { query.take(60) }
+        val q2 = tokens.drop(3).take(5).joinToString(" ")
+        val queries = listOf(q1, q2).filter { it.isNotBlank() }
+        val statKeywords = actKeywords.ifEmpty { tokens.take(2) }
+
+        return IssueFraming(
+            chronologicalMaterialFacts = emptyList(),
+            legalDoctrinesAndIssues = emptyList(),
+            causesOfActionAndProtections = emptyList(),
+            limitationAlerts = emptyList(),
+            statutorySearchQueries = queries,
+            commonLawSearchQueries = emptyList(),
+            statuteTitleKeywords = statKeywords
+        )
+    }
+
     suspend fun runSweeps1And2(
         framing: IssueFraming,
         config: WorkspaceConfig,

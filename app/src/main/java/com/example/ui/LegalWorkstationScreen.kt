@@ -158,13 +158,18 @@ fun LegalWorkstationScreen(
         ByokSettingsDialog(
             currentSettings = byokSettings,
             onDismiss = { showSettingsModal = false },
-            onSave = { key, proxy ->
-                viewModel.saveByokSettings(key, proxy)
+            onSave = { updatedSettings ->
+                viewModel.saveByokSettings(updatedSettings)
                 coroutineScope.launch {
-                    snackbarHostState.showSnackbar(
-                        if (key.isNotBlank()) "BYOK API key saved locally on-device."
-                        else "Using built-in Firebase AI Logic."
-                    )
+                    val statusMsg = when {
+                        updatedSettings.isOpenAiCompatibleActive ->
+                            "Local AI (${updatedSettings.openAiModel}) saved on-device."
+                        updatedSettings.isByokActive ->
+                            "BYOK API key saved locally on-device."
+                        else ->
+                            "Using built-in Firebase AI Logic."
+                    }
+                    snackbarHostState.showSnackbar(statusMsg)
                 }
             }
         )
@@ -456,15 +461,20 @@ private fun ActiveConfigSummaryBar(
                 StatusPill(label = config.researchMode.shortLabel)
                 StatusPill(label = config.jurisdictionScope.shortLabel)
                 StatusPill(
-                    label = if (config.deepAnalysisPro) "Pro Deep Analysis" else "Flash (Free/Fast)"
+                    label = when {
+                        byok.isOpenAiCompatibleActive -> "Unlimited Local"
+                        config.deepAnalysisPro -> "Pro Deep Analysis"
+                        else -> "Flash (Free/Fast)"
+                    }
                 )
                 val engineLabel = when {
+                    byok.isOpenAiCompatibleActive -> "Local AI · ${byok.openAiModel}"
                     byok.isByokActive -> {
                         val suffix = byok.apiKey.takeLast(4)
                         if (suffix.isNotEmpty()) "BYOK ·••$suffix" else "BYOK Key Active"
                     }
                     firebaseAvailable -> "Built-in Gemini"
-                    else -> "API Key Needed (Tap ⚙)"
+                    else -> "API Key / Ollama Needed (Tap ⚙)"
                 }
                 StatusPill(label = engineLabel)
             }
@@ -698,7 +708,7 @@ private fun ErrorBannerCard(
                     onClick = onOpenSettings,
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    Text("BYOK Settings (⚙)")
+                    Text("AI Settings (⚙)")
                 }
             }
         }

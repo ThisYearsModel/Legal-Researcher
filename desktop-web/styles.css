@@ -615,14 +615,30 @@ details.legal-detail p {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  max-height: 75vh;
+  overflow-y: auto;
 }
 
-.modal-body input {
+.modal-body input, .modal-body select {
   width: 100%;
   padding: 10px;
   border: 1px solid #C8C3B8;
   border-radius: 6px;
   font-size: 0.9rem;
+  background: #FFFFFF;
+  color: var(--ink);
+}
+
+.provider-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .field-label {

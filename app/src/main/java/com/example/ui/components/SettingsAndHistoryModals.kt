@@ -49,6 +49,11 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.FilterChip
+import com.example.model.AiEngineProvider
 import com.example.model.ByokSettings
 import com.example.model.RecentSearchSummary
 import com.example.ui.theme.StrongAuthorityBg
@@ -58,14 +63,23 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ByokSettingsDialog(
     currentSettings: ByokSettings,
     onDismiss: () -> Unit,
-    onSave: (apiKey: String, corsProxyUrl: String) -> Unit
+    onSave: (ByokSettings) -> Unit
 ) {
-    var apiKey by rememberSaveable(currentSettings.apiKey) { mutableStateOf(currentSettings.apiKey) }
-    var proxyUrl by rememberSaveable(currentSettings.corsProxyUrl) { mutableStateOf(currentSettings.corsProxyUrl) }
+    var provider by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.provider) }
+    var apiKey by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.apiKey) }
+    var proxyUrl by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.corsProxyUrl) }
+    var openAiBaseUrl by rememberSaveable(currentSettings) {
+        mutableStateOf(currentSettings.openAiBaseUrl.ifBlank { "http://127.0.0.1:11434/v1" })
+    }
+    var openAiModel by rememberSaveable(currentSettings) {
+        mutableStateOf(currentSettings.openAiModel.ifBlank { "llama3.1:8b" })
+    }
+    var openAiApiKey by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.openAiApiKey) }
     var showKey by rememberSaveable { mutableStateOf(false) }
 
     AlertDialog(
@@ -81,7 +95,7 @@ fun ByokSettingsDialog(
                     tint = MaterialTheme.colorScheme.primary
                 )
                 Text(
-                    text = "BYOK & Feed Settings",
+                    text = "AI Engine & Feed Settings",
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -94,73 +108,234 @@ fun ByokSettingsDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = "How to get a free Google AI Studio API Key (3 Steps):",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                        Text(
-                            text = "1. Open aistudio.google.com and sign in with your Google account.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                        Text(
-                            text = "2. Click 'Get API key' → 'Create API key' (free-tier Gemini Flash quota).",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                        Text(
-                            text = "3. Paste your key below. It is saved locally on your device only and never sent to any third-party server.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    }
-                }
-
                 Text(
-                    text = "Optional: Leave the API key blank to use the built-in Firebase AI Logic backend seamlessly.",
-                    style = MaterialTheme.typography.bodySmall,
+                    text = "AI RESEARCH ENGINE",
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                OutlinedTextField(
-                    value = apiKey,
-                    onValueChange = { apiKey = it },
-                    label = { Text("Google AI Studio API Key (Optional)") },
-                    placeholder = { Text("AIza...") },
-                    singleLine = true,
-                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        Row {
-                            IconButton(onClick = { showKey = !showKey }) {
-                                Icon(
-                                    imageVector = if (showKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = if (showKey) "Hide API key" else "Show API key"
-                                )
-                            }
-                            if (apiKey.isNotEmpty()) {
-                                IconButton(onClick = { apiKey = "" }) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    FilterChip(
+                        selected = provider == AiEngineProvider.GEMINI,
+                        onClick = { provider = AiEngineProvider.GEMINI },
+                        label = { Text("Google Gemini API") },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("provider_gemini_chip")
+                    )
+                    FilterChip(
+                        selected = provider == AiEngineProvider.OPENAI_COMPATIBLE,
+                        onClick = { provider = AiEngineProvider.OPENAI_COMPATIBLE },
+                        label = { Text("Local AI (Ollama on Phone)") },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("provider_local_chip")
+                    )
+                }
+
+                if (provider == AiEngineProvider.GEMINI) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "How to get a Google AI Studio API Key (3 Steps):",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                text = "1. Open aistudio.google.com and sign in with your Google account.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                text = "2. Click 'Get API key' → 'Create API key' (1-Call Quota-Saver mode).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                text = "3. Paste your key below. Saved locally on your device only.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "Leave blank to use Firebase AI Logic if configured, or switch to Local AI (Ollama on Phone) for unlimited offline/local use with zero Gemini rate limits.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    OutlinedTextField(
+                        value = apiKey,
+                        onValueChange = { apiKey = it },
+                        label = { Text("Google AI Studio API Key (Optional)") },
+                        placeholder = { Text("AIza...") },
+                        singleLine = true,
+                        visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            Row {
+                                IconButton(onClick = { showKey = !showKey }) {
                                     Icon(
-                                        imageVector = Icons.Default.Clear,
-                                        contentDescription = "Clear API key"
+                                        imageVector = if (showKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = if (showKey) "Hide API key" else "Show API key"
                                     )
                                 }
+                                if (apiKey.isNotEmpty()) {
+                                    IconButton(onClick = { apiKey = "" }) {
+                                        Icon(
+                                            imageVector = Icons.Default.Clear,
+                                            contentDescription = "Clear API key"
+                                        )
+                                    }
+                                }
                             }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("byok_api_key_input")
+                    )
+                } else {
+                    Surface(
+                        color = StrongAuthorityBg,
+                        border = BorderStroke(1.dp, StrongAuthorityBorder),
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Unlimited Local AI (No Gemini API Required)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = StrongAuthorityFg
+                            )
+                            Text(
+                                text = "1. Start your on-device Ollama or OpenAI-compatible server app (e.g. port 11434).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StrongAuthorityFg
+                            )
+                            Text(
+                                text = "2. Pull/load an instruction-following model (e.g. llama3.2:3b, qwen2.5:3b, or llama3.1:8b).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StrongAuthorityFg
+                            )
+                            Text(
+                                text = "3. Confirm the local Base URL & Model ID below and leave API Key blank.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StrongAuthorityFg
+                            )
                         }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("byok_api_key_input")
-                )
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        AssistChip(
+                            onClick = {
+                                openAiBaseUrl = "http://127.0.0.1:11434/v1"
+                                if (openAiModel.isBlank() || openAiModel.contains("llama-3.3-70b-versatile")) {
+                                    openAiModel = "llama3.1:8b"
+                                }
+                                openAiApiKey = ""
+                            },
+                            label = { Text("Ollama on Phone") },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("preset_ollama_phone")
+                        )
+                        AssistChip(
+                            onClick = {
+                                openAiBaseUrl = "http://192.168.1.100:1234/v1"
+                                if (openAiModel.isBlank()) {
+                                    openAiModel = "local-model"
+                                }
+                            },
+                            label = { Text("LM Studio / LAN") },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("preset_lmstudio_lan")
+                        )
+                        AssistChip(
+                            onClick = {
+                                openAiBaseUrl = "https://api.groq.com/openai/v1"
+                                openAiModel = "llama-3.3-70b-versatile"
+                            },
+                            label = { Text("Groq Cloud") },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("preset_groq_cloud")
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = openAiBaseUrl,
+                        onValueChange = { openAiBaseUrl = it },
+                        label = { Text("OpenAI-Compatible Base URL") },
+                        placeholder = { Text("http://127.0.0.1:11434/v1") },
+                        singleLine = true,
+                        supportingText = {
+                            Text("Loopback HTTP (127.0.0.1 / localhost) is permitted for on-device Ollama.")
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("openai_base_url_input")
+                    )
+
+                    OutlinedTextField(
+                        value = openAiModel,
+                        onValueChange = { openAiModel = it },
+                        label = { Text("Model ID (exact name in Ollama)") },
+                        placeholder = { Text("llama3.1:8b or qwen2.5:3b") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("openai_model_input")
+                    )
+
+                    OutlinedTextField(
+                        value = openAiApiKey,
+                        onValueChange = { openAiApiKey = it },
+                        label = { Text("Bearer API Key (Leave blank for local Ollama)") },
+                        placeholder = { Text("Optional") },
+                        singleLine = true,
+                        visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            Row {
+                                IconButton(onClick = { showKey = !showKey }) {
+                                    Icon(
+                                        imageVector = if (showKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = if (showKey) "Hide API key" else "Show API key"
+                                    )
+                                }
+                                if (openAiApiKey.isNotEmpty()) {
+                                    IconButton(onClick = { openAiApiKey = "" }) {
+                                        Icon(
+                                            imageVector = Icons.Default.Clear,
+                                            contentDescription = "Clear API key"
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("openai_api_key_input")
+                    )
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                 OutlinedTextField(
                     value = proxyUrl,
@@ -180,7 +355,16 @@ fun ByokSettingsDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    onSave(apiKey, proxyUrl)
+                    onSave(
+                        ByokSettings(
+                            provider = provider,
+                            apiKey = apiKey.trim(),
+                            corsProxyUrl = proxyUrl.trim(),
+                            openAiBaseUrl = openAiBaseUrl.trim(),
+                            openAiModel = openAiModel.trim(),
+                            openAiApiKey = openAiApiKey.trim()
+                        )
+                    )
                     onDismiss()
                 },
                 modifier = Modifier

@@ -186,29 +186,63 @@
     </main>
   </div>
 
-  <!-- BYOK Settings Modal -->
+  <!-- BYOK & Provider Settings Modal -->
   <div id="settingsModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
     <div class="modal">
       <div class="modal-header">
-        <h2 id="settingsModalTitle">BYOK API Key &amp; Proxy Settings</h2>
+        <h2 id="settingsModalTitle">AI Provider, BYOK &amp; Proxy Settings</h2>
         <button id="closeSettingsBtn" class="icon-btn dark" type="button" aria-label="Close Settings">✕</button>
       </div>
       <div class="modal-body">
-        <div class="instructions-box">
-          <h4>How to get a free Google AI Studio API key (3 Steps):</h4>
-          <ol>
-            <li>Visit <a href="https://aistudio.google.com" target="_blank" rel="noopener noreferrer">aistudio.google.com</a> and sign in with your Google account.</li>
-            <li>Click <strong>Get API key</strong> → <strong>Create API key</strong> in a free-tier project.</li>
-            <li>Paste your key below. It is saved only in your browser's <code>localStorage</code> and sent directly to Google Gemini—never to any third-party server.</li>
-          </ol>
+        <label class="field-label" for="apiProviderSelect">AI Engine Provider</label>
+        <select id="apiProviderSelect">
+          <option value="gemini">Google Gemini API (1-Call Quota Saver)</option>
+          <option value="openai_compat">Local AI (Ollama / LM Studio — Unlimited) or OpenAI-Compatible API</option>
+        </select>
+
+        <div id="geminiProviderFields" class="provider-fields">
+          <div class="instructions-box">
+            <h4>Google Gemini (1-Call Quota-Saver Mode):</h4>
+            <ol>
+              <li>Visit <a href="https://aistudio.google.com" target="_blank" rel="noopener noreferrer">aistudio.google.com</a> and click <strong>Get API key → Create API key</strong>.</li>
+              <li>Paste your key below. Each research query now uses <strong>only 1 API call</strong> (combined Issue Spotter + Synthesis) and caches results locally in <code>IndexedDB</code>.</li>
+              <li>Note: All public cloud free tiers enforce RPM/RPD limits. For truly unlimited free queries on desktop, switch the provider above to <strong>Local AI (Ollama)</strong>.</li>
+            </ol>
+          </div>
+
+          <label class="field-label" for="byokApiKeyInput">Google AI Studio API Key</label>
+          <input id="byokApiKeyInput" type="password" placeholder="AIza..." autocomplete="off" />
         </div>
 
-        <label class="field-label" for="byokApiKeyInput">Google AI Studio API Key</label>
-        <input id="byokApiKeyInput" type="password" placeholder="AIza..." autocomplete="off" />
+        <div id="openAiProviderFields" class="provider-fields hidden">
+          <div class="instructions-box">
+            <h4>Unlimited Desktop AI via Ollama / LM Studio (or Groq / OpenRouter):</h4>
+            <ol>
+              <li>Install <a href="https://ollama.com" target="_blank" rel="noopener noreferrer">ollama.com</a> on your computer and pull a model (e.g. <code>ollama pull llama3.1:8b</code>).</li>
+              <li>Start Ollama with browser CORS enabled: <code>OLLAMA_ORIGINS="*" ollama serve</code> (or enable CORS in LM Studio Local Server).</li>
+              <li>Choose a preset below or enter any OpenAI-compatible <code>/v1</code> URL—<strong>unlimited queries, zero rate limits, zero API cost</strong>.</li>
+            </ol>
+          </div>
+
+          <div class="preset-row">
+            <button type="button" class="chip-btn" id="presetOllamaBtn">Ollama Local (Unlimited)</button>
+            <button type="button" class="chip-btn" id="presetLmStudioBtn">LM Studio Local (Unlimited)</button>
+            <button type="button" class="chip-btn" id="presetGroqBtn">Groq Cloud (Free Tier)</button>
+          </div>
+
+          <label class="field-label" for="openAiBaseUrlInput">OpenAI-Compatible Base URL</label>
+          <input id="openAiBaseUrlInput" type="url" placeholder="http://localhost:11434/v1" />
+
+          <label class="field-label" for="openAiModelInput">Model ID</label>
+          <input id="openAiModelInput" type="text" placeholder="llama3.1:8b" />
+
+          <label class="field-label" for="openAiApiKeyInput">API Key (Optional for Local Ollama/LM Studio)</label>
+          <input id="openAiApiKeyInput" type="password" placeholder="Leave blank for local Ollama / LM Studio" autocomplete="off" />
+        </div>
 
         <label class="field-label" for="corsProxyInput">Optional CORS Proxy URL (for TNA / legislation.gov.uk Atom Feeds)</label>
         <input id="corsProxyInput" type="url" placeholder="https://your-cors-proxy.example.com/?url=" />
-        <p class="muted-small">Optional: If your browser blocks direct cross-origin XML fetches to <code>caselaw.nationalarchives.gov.uk</code> or <code>legislation.gov.uk</code>, supply a CORS proxy prefix. Google Search Grounding still covers both domains if left blank.</p>
+        <p class="muted-small">Optional: Enables direct browser XML fetches to <code>caselaw.nationalarchives.gov.uk</code> and <code>legislation.gov.uk</code> before the AI step runs.</p>
       </div>
       <div class="modal-footer">
         <button id="cancelSettingsBtn" class="btn-secondary" type="button">Cancel</button>

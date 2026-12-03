@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.model.AiEngineProvider
 import com.example.model.ByokSettings
 import com.example.model.JurisdictionScope
 import com.example.model.ResearchMode
@@ -28,8 +29,12 @@ class WorkspacePreferencesRepository(private val context: Context) {
         val SOURCE_LEGISLATION = booleanPreferencesKey("source_legislation")
         val SOURCE_COMMENTARY = booleanPreferencesKey("source_commentary")
         val DEEP_ANALYSIS_PRO = booleanPreferencesKey("deep_analysis_pro")
+        val AI_PROVIDER = stringPreferencesKey("ai_engine_provider")
         val BYOK_API_KEY = stringPreferencesKey("byok_api_key")
         val CORS_PROXY_URL = stringPreferencesKey("cors_proxy_url")
+        val OPENAI_BASE_URL = stringPreferencesKey("openai_base_url")
+        val OPENAI_MODEL = stringPreferencesKey("openai_model")
+        val OPENAI_API_KEY = stringPreferencesKey("openai_api_key")
     }
 
     val workspaceConfig: Flow<WorkspaceConfig> = context.workspaceDataStore.data.map { prefs ->
@@ -57,8 +62,14 @@ class WorkspacePreferencesRepository(private val context: Context) {
 
     val byokSettings: Flow<ByokSettings> = context.workspaceDataStore.data.map { prefs ->
         ByokSettings(
+            provider = AiEngineProvider.fromStored(prefs[Keys.AI_PROVIDER]),
             apiKey = prefs[Keys.BYOK_API_KEY].orEmpty().trim(),
-            corsProxyUrl = prefs[Keys.CORS_PROXY_URL].orEmpty().trim()
+            corsProxyUrl = prefs[Keys.CORS_PROXY_URL].orEmpty().trim(),
+            openAiBaseUrl = prefs[Keys.OPENAI_BASE_URL]?.trim()?.takeIf { it.isNotEmpty() }
+                ?: "http://127.0.0.1:11434/v1",
+            openAiModel = prefs[Keys.OPENAI_MODEL]?.trim()?.takeIf { it.isNotEmpty() }
+                ?: "llama3.1:8b",
+            openAiApiKey = prefs[Keys.OPENAI_API_KEY].orEmpty().trim()
         )
     }
 
@@ -98,10 +109,14 @@ class WorkspacePreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun saveByokSettings(apiKey: String, corsProxyUrl: String) {
+    suspend fun saveByokSettings(settings: ByokSettings) {
         context.workspaceDataStore.edit { prefs ->
-            prefs[Keys.BYOK_API_KEY] = apiKey.trim()
-            prefs[Keys.CORS_PROXY_URL] = corsProxyUrl.trim()
+            prefs[Keys.AI_PROVIDER] = settings.provider.name
+            prefs[Keys.BYOK_API_KEY] = settings.apiKey.trim()
+            prefs[Keys.CORS_PROXY_URL] = settings.corsProxyUrl.trim()
+            prefs[Keys.OPENAI_BASE_URL] = settings.openAiBaseUrl.trim()
+            prefs[Keys.OPENAI_MODEL] = settings.openAiModel.trim()
+            prefs[Keys.OPENAI_API_KEY] = settings.openAiApiKey.trim()
         }
     }
 }

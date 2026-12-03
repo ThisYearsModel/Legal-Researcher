@@ -4,10 +4,16 @@
   const STORAGE_KEY_API = 'ew_legal_byok_api_key';
   const STORAGE_KEY_PROXY = 'ew_legal_cors_proxy';
   const STORAGE_KEY_PREFS = 'ew_legal_workspace_prefs';
+  const STORAGE_KEY_PROVIDER = 'ew_legal_api_provider';
+  const STORAGE_KEY_OAI_BASE = 'ew_legal_oai_base_url';
+  const STORAGE_KEY_OAI_MODEL = 'ew_legal_oai_model';
+  const STORAGE_KEY_OAI_KEY = 'ew_legal_oai_api_key';
   const DB_NAME = 'ew_legal_research_db';
   const DB_STORE = 'research_packs';
   const FLASH_MODEL = 'gemini-3.5-flash-lite';
   const PRO_MODEL = 'gemini-4-hydrogen';
+  let sessionGroundingBlocked = false;
+  let sessionProBlocked = false;
 
   const SYSTEM_INSTRUCTION = `You are an expert English and Welsh legal research assistant serving law students and legal practitioners. You search BAILII, The National Archives, legislation.gov.uk, and open-access legal commentary, strictly enforcing the English and Welsh doctrine of precedent (stare decisis) and OSCOLA (4th Edition) citation rules.
 
@@ -76,6 +82,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
   const RESEARCH_PACK_SCHEMA = {
     type: 'OBJECT',
     properties: {
+      framing: ISSUE_SPOTTER_SCHEMA,
       executiveSummary: { type: 'STRING' },
       analysisFrameworkLabel: { type: 'STRING' },
       analysisSections: {
@@ -154,7 +161,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       tableOfLegislation: { type: 'ARRAY', items: { type: 'STRING' } }
     },
     required: [
-      'executiveSummary', 'analysisFrameworkLabel', 'analysisSections',
+      'framing', 'executiveSummary', 'analysisFrameworkLabel', 'analysisSections',
       'proceduralAndLimitationNotes', 'cases', 'statutes', 'commentary',
       'oscolaFootnotes', 'tableOfCases', 'tableOfLegislation'
     ]
@@ -350,8 +357,20 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     updateStatusPill();
   }
 
+  function getProvider() {
+    return localStorage.getItem(STORAGE_KEY_PROVIDER) || 'gemini';
+  }
+
   function getByokKey() {
     return (localStorage.getItem(STORAGE_KEY_API) || '').trim();
+  }
+
+  function getOpenAiConfig() {
+    return {
+      baseUrl: (localStorage.getItem(STORAGE_KEY_OAI_BASE) || 'http://localhost:11434/v1').trim().replace(/\/+$/, ''),
+      model: (localStorage.getItem(STORAGE_KEY_OAI_MODEL) || 'llama3.1:8b').trim(),
+      apiKey: (localStorage.getItem(STORAGE_KEY_OAI_KEY) || '').trim()
+    };
   }
 
   function getCorsProxy() {
@@ -359,12 +378,19 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
   }
 
   function updateStatusPill() {
-    const keySet = Boolean(getByokKey());
+    const provider = getProvider();
     const pro = el('deepAnalysisToggle').checked;
-    el('engineStatusPill').textContent = `${pro ? PRO_MODEL : FLASH_MODEL} · ${keySet ? 'BYOK Key Ready' : 'No Key Set'}`;
+    if (provider === 'openai_compat') {
+      const oai = getOpenAiConfig();
+      el('engineStatusPill').textContent = `Local / OpenAI · ${oai.model || 'No Model'}`;
+      el('modelRoutingSub').textContent = `OpenAI-compatible (${oai.model || 'custom'}) active`;
+      return;
+    }
+    const keySet = Boolean(getByokKey());
+    el('engineStatusPill').textContent = `${pro ? PRO_MODEL : FLASH_MODEL} · ${keySet ? '1-Call Quota Saver' : 'No Key Set'}`;
     el('modelRoutingSub').textContent = pro
-      ? `Pro reasoning model (${PRO_MODEL}) active`
-      : `Default: ${FLASH_MODEL} (free / ultra-cheap)`;
+      ? `Pro reasoning model (${PRO_MODEL}) · 1-call mode`
+      : `Default: ${FLASH_MODEL} · 1-call quota saver`;
   }
 
   // ---- Federated Atom Feeds (Sweeps 1 & 2) ----
@@ -407,9 +433,38 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     }
   }
 
+  function extractLocalSearchHints(query) {
+    const stopWords = new Set([
+      'the', 'and', 'for', 'with', 'that', 'this', 'from', 'what', 'when', 'where', 'which',
+      'who', 'whom', 'whose', 'into', 'onto', 'upon', 'have', 'has', 'had', 'were', 'was',
+      'are', 'will', 'would', 'could', 'should', 'can', 'may', 'might', 'about', 'after',
+      'before', 'under', 'over', 'between', 'against', 'without', 'within', 'there', 'their',
+      'them', 'they', 'then', 'than', 'also', 'only', 'just', 'very', 'some', 'such', 'other',
+      'local', 'never', 'days', 'later', 'years', 'wrote', 'added', 'assuming', 'assume', 'mine',
+      'rights', 'liabilities', 'consequences', 'whether', 'claim', 'separately', 'posted'
+    ]);
+    const actMatches = Array.from(query.matchAll(/\b([A-Z][A-Za-z()'&\s-]{3,45}?\s+Act\s+\d{4})\b/g)).map((m) => m[1].trim());
+    const tokens = query
+      .replace(/[^A-Za-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .map((w) => w.trim())
+      .filter((w) => w.length >= 4 && !stopWords.has(w.toLowerCase()));
+    const uniqueTokens = Array.from(new Set(tokens));
+    const tnaQuery1 = uniqueTokens.slice(0, 5).join(' ') || query.slice(0, 60);
+    const tnaQuery2 = uniqueTokens.slice(3, 8).join(' ');
+    const statuteKeywords = actMatches.length
+      ? actMatches.map((a) => a.replace(/\s+Act\s+\d{4}$/i, '').trim()).slice(0, 3)
+      : uniqueTokens.slice(0, 2);
+    return {
+      statutorySearchQueries: [tnaQuery1, tnaQuery2].filter(Boolean),
+      commonLawSearchQueries: [],
+      statuteTitleKeywords: statuteKeywords
+    };
+  }
+
   async function runSweeps1And2(framing, config, signal) {
     const proxy = getCorsProxy();
-    const queries = [...(framing.statutorySearchQueries || []), ...(framing.commonLawSearchQueries || [])].slice(0, 4);
+    const queries = [...(framing.statutorySearchQueries || []), ...(framing.commonLawSearchQueries || [])].slice(0, 3);
     const tnaPromise = config.bailiiAndTna
       ? Promise.all(
           queries.map((q) =>
@@ -517,6 +572,85 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     };
   }
 
+  function extractJsonObject(rawText) {
+    const trimmed = String(rawText || '').trim();
+    const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    const candidate = fenced ? fenced[1].trim() : trimmed;
+    const firstBrace = candidate.indexOf('{');
+    const lastBrace = candidate.lastIndexOf('}');
+    const slice = firstBrace >= 0 && lastBrace > firstBrace ? candidate.slice(firstBrace, lastBrace + 1) : candidate;
+    return JSON.parse(slice);
+  }
+
+  async function callOpenAiCompatible({ baseUrl, modelName, apiKey, prompt, signal }) {
+    if (!isSafeHttpUrl(baseUrl)) {
+      throw new Error('Invalid OpenAI-compatible Base URL. Must start with http:// or https://.');
+    }
+    const headers = { 'Content-Type': 'application/json' };
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+    const jsonSchemaHint = `Return ONLY a single valid JSON object (no markdown outside JSON) with exact keys:
+{
+  "framing": {
+    "chronologicalMaterialFacts": ["..."],
+    "legalDoctrinesAndIssues": ["..."],
+    "causesOfActionAndProtections": ["..."],
+    "limitationAlerts": ["..."],
+    "statutorySearchQueries": ["query 1", "query 2"],
+    "commonLawSearchQueries": ["query 1", "query 2"],
+    "statuteTitleKeywords": ["keyword 1", "keyword 2"]
+  },
+  "executiveSummary": "...",
+  "analysisFrameworkLabel": "...",
+  "analysisSections": [{"heading": "...", "body": "..."}],
+  "proceduralAndLimitationNotes": "...",
+  "cases": [{"caseName": "...", "oscolaCitation": "...", "url": "...", "tier": 1, "tierLabel": "Tier 1: UKSC — Binding", "courtName": "UKSC", "decisionYear": "2010", "authorityStatus": "STRONG_AUTHORITY", "currencyExplanation": "...", "subsequentTreatment": "...", "materialFacts": "...", "ratioDecidendi": "...", "notableObiter": "..."}],
+  "statutes": [{"title": "...", "oscolaCitation": "...", "legislationType": "...", "inForceStatus": "...", "relevantProvisions": "...", "url": "..."}],
+  "commentary": [{"title": "...", "oscolaCitation": "...", "sourceType": "...", "keyTakeaways": "...", "url": "..."}],
+  "oscolaFootnotes": ["..."],
+  "tableOfCases": ["..."],
+  "tableOfLegislation": ["..."]
+}`;
+
+    const sendReq = async (useResponseFormat) => {
+      const payload = {
+        model: modelName,
+        messages: [
+          { role: 'system', content: `${SYSTEM_INSTRUCTION}\n\n${jsonSchemaHint}` },
+          { role: 'user', content: prompt }
+        ],
+        temperature: 0.2
+      };
+      if (useResponseFormat) payload.response_format = { type: 'json_object' };
+      return fetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        signal,
+        headers,
+        body: JSON.stringify(payload)
+      });
+    };
+
+    let res = await sendReq(true);
+    if (res.status === 400) {
+      res = await sendReq(false);
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = data?.error?.message || `HTTP ${res.status} from OpenAI-compatible API`;
+      const err = new Error(msg);
+      err.httpCode = res.status;
+      throw err;
+    }
+    const content = data?.choices?.[0]?.message?.content || '';
+    if (!content) throw new Error('Provider returned an empty response.');
+    return {
+      parsed: extractJsonObject(content),
+      webSearchQueries: [],
+      groundingSources: [],
+      modelUsed: `${modelName} (OpenAI-Compat)`
+    };
+  }
+
   function deduplicateAndRankCases(cases) {
     const map = new Map();
     const neutralRegex = /\[\d{4}\]\s+[A-Z0-9/]+\s+\d+/;
@@ -557,9 +691,15 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       }
     }
 
+    const provider = getProvider();
     const apiKey = getByokKey();
-    if (!apiKey) {
-      showError('No Google AI Studio API key set. Click "BYOK Settings" to paste your free key from aistudio.google.com.');
+    const oaiConfig = getOpenAiConfig();
+    if (provider === 'gemini' && !apiKey) {
+      showError('No Google AI Studio API key set. Click "BYOK Settings" to paste your key or switch to Local AI (Ollama — Unlimited).');
+      return;
+    }
+    if (provider === 'openai_compat' && (!oaiConfig.baseUrl || !oaiConfig.model)) {
+      showError('Configure your Local AI / OpenAI-Compatible Base URL and Model ID in Settings.');
       return;
     }
 
@@ -574,84 +714,96 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     el('researchBtn').disabled = true;
 
     try {
-      // Step 1: Fact-Pattern Issue Spotter
-      setPipelineStage('Step 1: Fact-Pattern Issue Spotter', 'Extracting chronological facts, triggered doctrines, Limitation Act 1980 flags & 4 statutory/common-law search queries…');
-      const spotterPrompt = `Execute the FACT-TO-ISSUE SPOTTER step for this English & Welsh legal scenario.\nMode: ${config.researchMode}\nJurisdiction: ${config.jurisdictionScope}\n\nSCENARIO:\n${query}\n\nProvide chronologicalMaterialFacts (3-6 facts), legalDoctrinesAndIssues, causesOfActionAndProtections, limitationAlerts, statutorySearchQueries (EXACTLY 2), commonLawSearchQueries (EXACTLY 2), and statuteTitleKeywords (2-3 Act keywords).`;
-      const spotterRes = await callGemini({
-        apiKey,
-        modelName: FLASH_MODEL,
-        prompt: spotterPrompt,
-        schema: ISSUE_SPOTTER_SCHEMA,
-        maxOutputTokens: 2048,
-        enableSearch: false,
-        signal
-      });
-      const framing = spotterRes.parsed;
-      renderIssueSpotter(framing);
+      // Step 1 (0 API tokens): Local keyword extraction + Sweeps 1 & 2 (TNA & legislation.gov.uk)
+      setPipelineStage('Step 1: Sweeps 1 & 2 (TNA & legislation.gov.uk — 0 API Tokens)', 'Extracting local statutory/common-law keywords & querying official Atom feeds…');
+      const localHints = extractLocalSearchHints(query);
+      const sweeps = await runSweeps1And2(localHints, config, signal);
 
-      // Step 2: Sweeps 1 & 2
-      setPipelineStage('Step 2: Sweeps 1 & 2 (TNA & legislation.gov.uk)', 'Fetching The National Archives Find Case Law Atom feed (2001–present) & legislation.gov.uk statutes…');
-      const sweeps = await runSweeps1And2(framing, config, signal);
-
-      // Step 3: Sweep 3 + Synthesis
-      const targetModel = config.deepAnalysisPro ? PRO_MODEL : FLASH_MODEL;
-      setPipelineStage('Step 3: Sweep 3 (BAILII & Commentary) + Precedent Audit', `Running Google Search Grounding (${targetModel}) across pre-2001 BAILII, commentary & deduplicating…`);
-
-      const synthesisPrompt = buildSynthesisPrompt(query, config, framing, sweeps);
+      // Step 2 (Single Combined AI Call): Fact-Pattern Issue Spotter + Sweep 3 + Synthesis
+      const combinedPrompt = buildSynthesisPrompt(query, config, localHints, sweeps);
       let synthRes;
       let groundingFallbackNote = '';
-      const invokeFlashWithoutSearch = async (reasonMsg) => {
-        groundingFallbackNote = `Note: Google Search Grounding was skipped because the active API key returned a quota/plan restriction (${reasonMsg}). Authorities were synthesised from live TNA / legislation.gov.uk feeds and model knowledge; verify neutral citations and URLs independently.`;
-        const fallbackRes = await callGemini({
-          apiKey,
-          modelName: FLASH_MODEL,
-          prompt: synthesisPrompt,
-          schema: RESEARCH_PACK_SCHEMA,
-          maxOutputTokens: 8192,
-          enableSearch: false,
-          signal
-        });
-        fallbackRes.modelUsed = `${fallbackRes.modelUsed} (No Grounding)`;
-        return fallbackRes;
-      };
 
-      try {
-        synthRes = await callGemini({
-          apiKey,
-          modelName: targetModel,
-          prompt: synthesisPrompt,
-          schema: RESEARCH_PACK_SCHEMA,
-          maxOutputTokens: 8192,
-          enableSearch: true,
+      if (provider === 'openai_compat') {
+        setPipelineStage('Step 2: Single-Call Analysis & Authority Synthesis', `Running ${oaiConfig.model} via ${oaiConfig.baseUrl}…`);
+        synthRes = await callOpenAiCompatible({
+          baseUrl: oaiConfig.baseUrl,
+          modelName: oaiConfig.model,
+          apiKey: oaiConfig.apiKey,
+          prompt: combinedPrompt,
           signal
         });
-      } catch (err) {
-        if (targetModel !== FLASH_MODEL && (err.httpCode === 400 || err.httpCode === 403 || err.httpCode === 404 || err.httpCode === 429 || err.httpCode === 503 || err.httpCode === 504)) {
-          try {
-            synthRes = await callGemini({
-              apiKey,
-              modelName: FLASH_MODEL,
-              prompt: synthesisPrompt,
-              schema: RESEARCH_PACK_SCHEMA,
-              maxOutputTokens: 8192,
-              enableSearch: true,
-              signal
-            });
-          } catch (flashErr) {
-            if (flashErr.httpCode === 400 || flashErr.httpCode === 403 || flashErr.httpCode === 429) {
-              synthRes = await invokeFlashWithoutSearch(flashErr.message);
+      } else {
+        const usePro = config.deepAnalysisPro && !sessionProBlocked;
+        const targetModel = usePro ? PRO_MODEL : FLASH_MODEL;
+        const attemptSearch = !sessionGroundingBlocked;
+        setPipelineStage(
+          'Step 2: Single-Call Issue Spotter + Synthesis (Quota-Saver)',
+          `Running 1 combined Gemini call (${targetModel}${attemptSearch ? ' + Search Grounding' : ' without grounding'})…`
+        );
+
+        const invokeFlashWithoutSearch = async (reasonMsg) => {
+          sessionGroundingBlocked = true;
+          groundingFallbackNote = `Note: Google Search Grounding was skipped (${reasonMsg}). Authorities were synthesised in 1-Call Quota-Saver mode from live TNA / legislation.gov.uk feeds and model knowledge; verify neutral citations independently.`;
+          const fallbackRes = await callGemini({
+            apiKey,
+            modelName: FLASH_MODEL,
+            prompt: combinedPrompt,
+            schema: RESEARCH_PACK_SCHEMA,
+            maxOutputTokens: 8192,
+            enableSearch: false,
+            signal
+          });
+          fallbackRes.modelUsed = `${fallbackRes.modelUsed} (1-Call)`;
+          return fallbackRes;
+        };
+
+        try {
+          synthRes = await callGemini({
+            apiKey,
+            modelName: targetModel,
+            prompt: combinedPrompt,
+            schema: RESEARCH_PACK_SCHEMA,
+            maxOutputTokens: 8192,
+            enableSearch: attemptSearch,
+            signal
+          });
+        } catch (err) {
+          if (usePro && (err.httpCode === 400 || err.httpCode === 403 || err.httpCode === 404 || err.httpCode === 429 || err.httpCode === 503 || err.httpCode === 504)) {
+            sessionProBlocked = true;
+            if (!sessionGroundingBlocked) {
+              try {
+                synthRes = await callGemini({
+                  apiKey,
+                  modelName: FLASH_MODEL,
+                  prompt: combinedPrompt,
+                  schema: RESEARCH_PACK_SCHEMA,
+                  maxOutputTokens: 8192,
+                  enableSearch: true,
+                  signal
+                });
+              } catch (flashErr) {
+                if (flashErr.httpCode === 400 || flashErr.httpCode === 403 || flashErr.httpCode === 429) {
+                  synthRes = await invokeFlashWithoutSearch(flashErr.message);
+                } else {
+                  throw flashErr;
+                }
+              }
             } else {
-              throw flashErr;
+              synthRes = await invokeFlashWithoutSearch(err.message);
             }
+          } else if (attemptSearch && (err.httpCode === 400 || err.httpCode === 403 || err.httpCode === 429)) {
+            synthRes = await invokeFlashWithoutSearch(err.message);
+          } else {
+            throw err;
           }
-        } else if (err.httpCode === 400 || err.httpCode === 403 || err.httpCode === 429) {
-          synthRes = await invokeFlashWithoutSearch(err.message);
-        } else {
-          throw err;
         }
       }
 
-      const raw = synthRes.parsed;
+      const raw = synthRes.parsed || {};
+      const framing = raw.framing || localHints;
+      renderIssueSpotter(framing);
+
       const cases = config.bailiiAndTna ? deduplicateAndRankCases(raw.cases || []) : [];
       const statutes = config.legislationGovUk ? (raw.statutes || []) : [];
       const commentary = config.openAccessCommentary ? (raw.commentary || []) : [];
@@ -718,24 +870,22 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     }
   }
 
-  function buildSynthesisPrompt(query, config, framing, sweeps) {
+  function buildSynthesisPrompt(query, config, localHints, sweeps) {
     const tnaLines = sweeps.tnaEntries.length
       ? sweeps.tnaEntries.map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}, ${e.published}) — ${e.url}`).join('\n')
-      : 'None returned directly from Atom; use Google Search Grounding across caselaw.nationalarchives.gov.uk & bailii.org.';
+      : 'None returned directly from Atom; search caselaw.nationalarchives.gov.uk & bailii.org.';
     const legLines = sweeps.legislationEntries.length
       ? sweeps.legislationEntries.map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}) — ${e.url}`).join('\n')
-      : 'None returned directly from Atom; use Google Search Grounding across legislation.gov.uk.';
+      : 'None returned directly from Atom; check legislation.gov.uk.';
 
-    return `Execute SWEEP 3 (pre-2001 BAILII + open-access UK commentary via Google Search Grounding) and synthesise the Research Pack.
+    return `Perform BOTH (A) the FACT-TO-ISSUE SPOTTER inside \`framing\` AND (B) SWEEP 3 (pre-2001 BAILII + open-access UK commentary) + full Research Pack synthesis in ONE JSON response.
 
 USER SCENARIO:
 ${query}
 
-ISSUE SPOTTER FRAMING:
-- Facts: ${(framing.chronologicalMaterialFacts || []).join(' | ')}
-- Doctrines: ${(framing.legalDoctrinesAndIssues || []).join('; ')}
-- Limitation Alerts: ${(framing.limitationAlerts || []).join('; ')}
-- Queries: ${(framing.statutorySearchQueries || []).join(' | ')} | ${(framing.commonLawSearchQueries || []).join(' | ')}
+LOCAL FEED HINTS:
+- Query Hints: ${(localHints.statutorySearchQueries || []).join(' | ')}
+- Statute Keywords: ${(localHints.statuteTitleKeywords || []).join(', ')}
 
 SWEEP 1 (TNA FIND CASE LAW 2001–PRESENT):
 ${tnaLines}
@@ -747,12 +897,13 @@ MODE: ${config.researchMode} (${config.researchMode === 'LAW_STUDENT' ? 'CLEO/IR
 JURISDICTION: ${config.jurisdictionScope}
 SOURCE TOGGLES: cases=${config.bailiiAndTna}, statutes=${config.legislationGovUk}, commentary=${config.openAccessCommentary}
 
-DOCTRINAL DEPTH & COUNTER-ARGUMENT REQUIREMENTS (CRITICAL):
-- Do NOT cite only a single landmark case per issue. If cases=true, retrieve 6 to 12 cases total (at least 2–4 distinct cases per triggered legal issue):
-  1. Foundational pre-2001 authority establishing the core rule;
-  2. Subsequent cases building on, qualifying, or creating exceptions for BOTH initial arguments and counter-arguments (e.g., on acceptance by silence, do not stop at *Felthouse v Bindley* — also examine acceptance by conduct / objective assent principles such as *Brogden v Metropolitan Railway Co* (1877) where relevant);
-  3. Recent 2000–present appellate/High Court cases reaffirming, applying, or distinguishing the principle.
-- Merge and deduplicate authorities, rank strictly Tier 1 -> Tier 5, score currency, keep each case field to 1–3 crisp sentences, and cite every retrieved case in OSCOLA 4th Edition footnotes and tableOfCases.`;
+REQUIREMENTS:
+1. Populate \`framing\`: 3–6 chronologicalMaterialFacts, legalDoctrinesAndIssues, causesOfActionAndProtections, limitationAlerts, EXACTLY 2 statutorySearchQueries, EXACTLY 2 commonLawSearchQueries, and 2–3 statuteTitleKeywords.
+2. DOCTRINAL DEPTH & COUNTER-ARGUMENT COMPLETENESS: Do NOT cite only a single landmark case per issue. If cases=true, retrieve 6 to 12 cases total (at least 2–4 distinct cases per triggered legal issue):
+   - Foundational pre-2001 authority establishing the core rule;
+   - Subsequent cases building on, qualifying, or creating exceptions for BOTH initial arguments and counter-arguments (e.g., on acceptance by silence, do not stop at *Felthouse v Bindley* — also examine acceptance by conduct / objective assent principles such as *Brogden v Metropolitan Railway Co* (1877) where relevant);
+   - Recent 2000–present appellate/High Court cases reaffirming, applying, or distinguishing the principle.
+3. Merge and deduplicate authorities, rank strictly Tier 1 -> Tier 5, score currency, keep each case field to 1–3 crisp sentences, and cite every retrieved case in OSCOLA 4th Edition footnotes and tableOfCases.`;
   }
 
   function setPipelineStage(title, detail) {
@@ -1297,8 +1448,36 @@ DOCTRINAL DEPTH & COUNTER-ARGUMENT REQUIREMENTS (CRITICAL):
       btn.addEventListener('click', () => activateTab(Number(btn.dataset.tab)));
     });
 
+    const syncProviderVisibility = (provider) => {
+      el('geminiProviderFields').classList.toggle('hidden', provider !== 'gemini');
+      el('openAiProviderFields').classList.toggle('hidden', provider !== 'openai_compat');
+    };
+
+    el('apiProviderSelect').onchange = () => syncProviderVisibility(el('apiProviderSelect').value);
+    el('presetOllamaBtn').onclick = () => {
+      el('openAiBaseUrlInput').value = 'http://localhost:11434/v1';
+      el('openAiModelInput').value = 'llama3.1:8b';
+      el('openAiApiKeyInput').value = '';
+    };
+    el('presetLmStudioBtn').onclick = () => {
+      el('openAiBaseUrlInput').value = 'http://localhost:1234/v1';
+      el('openAiModelInput').value = 'local-model';
+      el('openAiApiKeyInput').value = '';
+    };
+    el('presetGroqBtn').onclick = () => {
+      el('openAiBaseUrlInput').value = 'https://api.groq.com/openai/v1';
+      el('openAiModelInput').value = 'llama-3.3-70b-versatile';
+    };
+
     const openModal = () => {
+      const provider = getProvider();
+      const oai = getOpenAiConfig();
+      el('apiProviderSelect').value = provider;
+      syncProviderVisibility(provider);
       el('byokApiKeyInput').value = getByokKey();
+      el('openAiBaseUrlInput').value = oai.baseUrl;
+      el('openAiModelInput').value = oai.model;
+      el('openAiApiKeyInput').value = oai.apiKey;
       el('corsProxyInput').value = getCorsProxy();
       el('settingsModalBackdrop').classList.remove('hidden');
     };
@@ -1307,11 +1486,17 @@ DOCTRINAL DEPTH & COUNTER-ARGUMENT REQUIREMENTS (CRITICAL):
     el('closeSettingsBtn').onclick = () => el('settingsModalBackdrop').classList.add('hidden');
     el('cancelSettingsBtn').onclick = () => el('settingsModalBackdrop').classList.add('hidden');
     el('saveSettingsBtn').onclick = () => {
+      localStorage.setItem(STORAGE_KEY_PROVIDER, el('apiProviderSelect').value);
       localStorage.setItem(STORAGE_KEY_API, el('byokApiKeyInput').value.trim());
+      localStorage.setItem(STORAGE_KEY_OAI_BASE, el('openAiBaseUrlInput').value.trim());
+      localStorage.setItem(STORAGE_KEY_OAI_MODEL, el('openAiModelInput').value.trim());
+      localStorage.setItem(STORAGE_KEY_OAI_KEY, el('openAiApiKeyInput').value.trim());
       localStorage.setItem(STORAGE_KEY_PROXY, el('corsProxyInput').value.trim());
+      sessionGroundingBlocked = false;
+      sessionProBlocked = false;
       updateStatusPill();
       el('settingsModalBackdrop').classList.add('hidden');
-      showToast('BYOK settings saved locally.');
+      showToast('Settings saved locally.');
     };
 
     el('clearCacheBtn').onclick = () => {
