@@ -6,6 +6,8 @@
   const STORAGE_KEY_PREFS = 'ew_legal_workspace_prefs';
   const DB_NAME = 'ew_legal_research_db';
   const DB_STORE = 'research_packs';
+  const FLASH_MODEL = 'gemini-3.5-flash-lite';
+  const PRO_MODEL = 'gemini-4-hydrogen';
 
   const SYSTEM_INSTRUCTION = `You are an expert English and Welsh legal research assistant serving law students and legal practitioners. You search BAILII, The National Archives, legislation.gov.uk, and open-access legal commentary, strictly enforcing the English and Welsh doctrine of precedent (stare decisis) and OSCOLA (4th Edition) citation rules.
 
@@ -352,10 +354,10 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
   function updateStatusPill() {
     const keySet = Boolean(getByokKey());
     const pro = el('deepAnalysisToggle').checked;
-    el('engineStatusPill').textContent = `${pro ? 'gemini-2.5-pro' : 'gemini-2.5-flash'} · ${keySet ? 'BYOK Key Ready' : 'No Key Set'}`;
+    el('engineStatusPill').textContent = `${pro ? PRO_MODEL : FLASH_MODEL} · ${keySet ? 'BYOK Key Ready' : 'No Key Set'}`;
     el('modelRoutingSub').textContent = pro
-      ? 'Pro reasoning model (gemini-2.5-pro) active'
-      : 'Default: gemini-2.5-flash (free / ultra-cheap)';
+      ? `Pro reasoning model (${PRO_MODEL}) active`
+      : `Default: ${FLASH_MODEL} (free / ultra-cheap)`;
   }
 
   // ---- Federated Atom Feeds (Sweeps 1 & 2) ----
@@ -570,7 +572,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       const spotterPrompt = `Execute the FACT-TO-ISSUE SPOTTER step for this English & Welsh legal scenario.\nMode: ${config.researchMode}\nJurisdiction: ${config.jurisdictionScope}\n\nSCENARIO:\n${query}\n\nProvide chronologicalMaterialFacts (3-6 facts), legalDoctrinesAndIssues, causesOfActionAndProtections, limitationAlerts, statutorySearchQueries (EXACTLY 2), commonLawSearchQueries (EXACTLY 2), and statuteTitleKeywords (2-3 Act keywords).`;
       const spotterRes = await callGemini({
         apiKey,
-        modelName: 'gemini-2.5-flash',
+        modelName: FLASH_MODEL,
         prompt: spotterPrompt,
         schema: ISSUE_SPOTTER_SCHEMA,
         maxOutputTokens: 2048,
@@ -585,7 +587,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       const sweeps = await runSweeps1And2(framing, config, signal);
 
       // Step 3: Sweep 3 + Synthesis
-      const targetModel = config.deepAnalysisPro ? 'gemini-2.5-pro' : 'gemini-2.5-flash';
+      const targetModel = config.deepAnalysisPro ? PRO_MODEL : FLASH_MODEL;
       setPipelineStage('Step 3: Sweep 3 (BAILII & Commentary) + Precedent Audit', `Running Google Search Grounding (${targetModel}) across pre-2001 BAILII, commentary & deduplicating…`);
 
       const synthesisPrompt = buildSynthesisPrompt(query, config, framing, sweeps);
@@ -601,10 +603,10 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
           signal
         });
       } catch (err) {
-        if (targetModel !== 'gemini-2.5-flash' && (err.httpCode === 429 || err.httpCode === 503 || err.httpCode === 504)) {
+        if (targetModel !== FLASH_MODEL && (err.httpCode === 400 || err.httpCode === 403 || err.httpCode === 404 || err.httpCode === 429 || err.httpCode === 503 || err.httpCode === 504)) {
           synthRes = await callGemini({
             apiKey,
-            modelName: 'gemini-2.5-flash',
+            modelName: FLASH_MODEL,
             prompt: synthesisPrompt,
             schema: RESEARCH_PACK_SCHEMA,
             maxOutputTokens: 8192,

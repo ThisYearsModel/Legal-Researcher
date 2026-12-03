@@ -110,7 +110,7 @@ class ExampleRobolectricTest {
             tableOfLegislation = listOf("Consumer Rights Act 2015"),
             webSearchQueriesExecuted = listOf("site:bailii.org Felthouse v Bindley"),
             groundingSources = listOf(GroundingSource("BAILII", "https://www.bailii.org")),
-            modelUsed = "BYOK · gemini-2.5-pro",
+            modelUsed = "BYOK · gemini-4-hydrogen",
             tnaFeedHitsCount = 3,
             legislationFeedHitsCount = 2
         )

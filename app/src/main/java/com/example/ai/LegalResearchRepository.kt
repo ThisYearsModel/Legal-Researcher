@@ -40,9 +40,9 @@ private const val TAG = "LegalResearchRepo"
 private const val FIREBASE_FLASH_MODEL = "gemini-3.5-flash-lite"
 private const val FIREBASE_PRO_MODEL = "gemini-4-hydrogen"
 
-// BYOK Google AI Studio models (Flash default for free/ultra-cheap tier, Pro for Deep Analysis)
-private const val BYOK_FLASH_MODEL = "gemini-2.5-flash"
-private const val BYOK_PRO_MODEL = "gemini-2.5-pro"
+// BYOK Google AI Studio models (Flash-Lite default for free/ultra-cheap tier, Hydrogen for Deep Analysis)
+private const val BYOK_FLASH_MODEL = "gemini-3.5-flash-lite"
+private const val BYOK_PRO_MODEL = "gemini-4-hydrogen"
 
 private const val STAGE_A_TIMEOUT_MS = 18_000L
 private const val PRIMARY_TIMEOUT_MS = 25_000L
@@ -467,7 +467,7 @@ class LegalResearchRepository {
         } catch (e: CancellationException) {
             throw e
         } catch (e: ByokApiException) {
-            if (e.httpCode == 429 || e.httpCode == 503 || e.httpCode == 504) {
+            if (e.httpCode in setOf(400, 403, 404, 429, 503, 504)) {
                 withTimeout(FALLBACK_TIMEOUT_MS) { invokeByok(fallbackModel) }
             } else {
                 throw e
