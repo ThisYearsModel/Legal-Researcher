@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>E&amp;W Legal Research Workstation (Desktop)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button id="mobileControlsBtn" class="icon-btn mobile-only" type="button" aria-label="Toggle Workspace Controls" title="Workspace Controls">☰</button>
+      <div class="brand">
+        <span class="brand-emblem" aria-hidden="true">⚖</span>
+        <div>
+          <h1>E&amp;W Legal Research Workstation</h1>
+          <p class="subtitle">Desktop Edition · Stare Decisis · OSCOLA 4th Edition</p>
+        </div>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <span id="engineStatusPill" class="header-pill">Flash · No Key Set</span>
+      <button id="openSettingsBtn" class="btn-header" type="button" aria-label="Open BYOK Settings">⚙ BYOK Settings</button>
+    </div>
+  </header>
+
+  <div class="disclaimer-banner" role="note">
+    <strong>Notice:</strong> AI-assisted legal research tool. Always verify citations, subsequent judicial treatment, and statutory currency against official law reports before relying on them in court or formal academic submissions.
+  </div>
+
+  <div class="workspace-shell">
+    <aside id="sidebarControls" class="sidebar">
+      <div class="sidebar-section">
+        <h2 class="sidebar-heading">Smart Model Routing</h2>
+        <label class="toggle-card">
+          <div>
+            <div class="toggle-title">Deep Analysis (Pro)</div>
+            <div class="toggle-sub" id="modelRoutingSub">Default: gemini-2.5-flash (free / ultra-cheap)</div>
+          </div>
+          <input type="checkbox" id="deepAnalysisToggle" />
+        </label>
+      </div>
+
+      <div class="sidebar-section">
+        <h2 class="sidebar-heading">Research Mode</h2>
+        <label class="radio-card">
+          <input type="radio" name="researchMode" value="LAW_STUDENT" checked />
+          <div>
+            <div class="radio-title">Law Student Mode</div>
+            <div class="radio-sub">CLEO / IRAC breakdown, dissenting views, policy tensions &amp; academic critique</div>
+          </div>
+        </label>
+        <label class="radio-card">
+          <input type="radio" name="researchMode" value="PRACTITIONER" />
+          <div>
+            <div class="radio-title">Practitioner Mode</div>
+            <div class="radio-sub">Executive merits, CPR &amp; Limitation Act 1980 flags, distinguishing risks &amp; skeleton points</div>
+          </div>
+        </label>
+      </div>
+
+      <div class="sidebar-section">
+        <h2 class="sidebar-heading">Jurisdiction Scope Filter</h2>
+        <label class="radio-card compact">
+          <input type="radio" name="jurisdictionScope" value="EW_STRICT" />
+          <span>England &amp; Wales Only (Strict Binding)</span>
+        </label>
+        <label class="radio-card compact">
+          <input type="radio" name="jurisdictionScope" value="INCLUDE_PERSUASIVE" checked />
+          <span>Include Persuasive Authorities (UKPC, Scotland, NI, Commonwealth)</span>
+        </label>
+        <label class="radio-card compact">
+          <input type="radio" name="jurisdictionScope" value="DEVOLVED_WELSH" />
+          <span>Devolved Welsh Law Focus (Senedd Acts / Welsh SIs)</span>
+        </label>
+      </div>
+
+      <div class="sidebar-section">
+        <h2 class="sidebar-heading">Source Toggles</h2>
+        <label class="toggle-card">
+          <div>
+            <div class="toggle-title">BAILII &amp; TNA Case Law</div>
+            <div class="toggle-sub">TNA Atom (2001–present) &amp; BAILII pre-2001</div>
+          </div>
+          <input type="checkbox" id="toggleBailiiTna" checked />
+        </label>
+        <label class="toggle-card">
+          <div>
+            <div class="toggle-title">Legislation.gov.uk Statutes</div>
+            <div class="toggle-sub">UK Acts, Senedd Acts (asc/anaw) &amp; SIs</div>
+          </div>
+          <input type="checkbox" id="toggleLegislation" checked />
+        </label>
+        <label class="toggle-card">
+          <div>
+            <div class="toggle-title">Open-Access Commentary</div>
+            <div class="toggle-sub">Chambers notes, UKSC Blog &amp; Law Commission</div>
+          </div>
+          <input type="checkbox" id="toggleCommentary" checked />
+        </label>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="sidebar-row-between">
+          <h2 class="sidebar-heading">Recent Searches (IndexedDB)</h2>
+          <button id="clearCacheBtn" class="link-btn" type="button">Clear</button>
+        </div>
+        <div id="recentSearchesList" class="recent-list">
+          <p class="muted-small">No cached research packs yet.</p>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main-panel">
+      <section class="card query-card">
+        <h2>Legal Story &amp; Authority Query</h2>
+        <textarea id="queryInput" rows="5" placeholder="Describe a real-world dispute, factual scenario, or legal question in plain English…"></textarea>
+
+        <div class="sample-row">
+          <span class="sample-label">Sample Scenarios:</span>
+          <button class="chip-btn" type="button" data-sample="0">Offer, Silence &amp; Unsolicited Goods</button>
+          <button class="chip-btn" type="button" data-sample="1">Surveyor Negligence &amp; Limitation</button>
+          <button class="chip-btn" type="button" data-sample="2">Welsh Housing Possession (Senedd)</button>
+        </div>
+
+        <div class="query-actions">
+          <button id="researchBtn" class="btn-primary" type="button">Research Authorities</button>
+          <button id="clearQueryBtn" class="btn-secondary" type="button">Clear</button>
+        </div>
+      </section>
+
+      <section id="pipelineStatusCard" class="card status-card hidden">
+        <div class="status-header">
+          <strong id="pipelineStageTitle">Running Research Pipeline…</strong>
+          <button id="cancelResearchBtn" class="link-btn" type="button">Cancel</button>
+        </div>
+        <p id="pipelineStageDetail" class="muted-small"></p>
+        <div class="progress-bar"><div class="progress-fill"></div></div>
+      </section>
+
+      <section id="errorCard" class="card error-card hidden">
+        <h3>Research Error</h3>
+        <p id="errorMessage"></p>
+        <button id="openSettingsFromErrorBtn" class="btn-secondary" type="button">Configure BYOK API Key</button>
+      </section>
+
+      <section id="issueSpotterCard" class="card hidden">
+        <button id="issueSpotterToggle" class="collapsible-header" type="button" aria-expanded="true">
+          <div>
+            <h3>Issues Spotted in Your Scenario</h3>
+            <p id="issueSpotterSubtitle" class="muted-small"></p>
+          </div>
+          <span id="issueSpotterChevron">▲</span>
+        </button>
+        <div id="issueSpotterBody" class="issue-spotter-body"></div>
+      </section>
+
+      <section id="resultsSection" class="hidden">
+        <div class="tabs-bar" role="tablist">
+          <button class="tab-btn active" type="button" data-tab="0">Legal Analysis</button>
+          <button class="tab-btn" type="button" data-tab="1">Hierarchical Authorities (<span id="caseCountBadge">0</span>)</button>
+          <button class="tab-btn" type="button" data-tab="2">Applicable Legislation (<span id="statuteCountBadge">0</span>)</button>
+          <button class="tab-btn" type="button" data-tab="3">Commentary &amp; Reform (<span id="commentaryCountBadge">0</span>)</button>
+          <button class="tab-btn" type="button" data-tab="4">OSCOLA Footnotes &amp; Tables</button>
+        </div>
+
+        <div id="tabPanel0" class="tab-panel"></div>
+        <div id="tabPanel1" class="tab-panel hidden"></div>
+        <div id="tabPanel2" class="tab-panel hidden"></div>
+        <div id="tabPanel3" class="tab-panel hidden"></div>
+        <div id="tabPanel4" class="tab-panel hidden"></div>
+      </section>
+
+      <section id="welcomeCard" class="card welcome-card">
+        <h3>Three-Sweep Federated English &amp; Welsh Research</h3>
+        <ul class="welcome-list">
+          <li><strong>Step 1 — Fact-Pattern Issue Spotter:</strong> Extracts chronological material facts, triggered doctrines, Limitation Act 1980 flags, and 4 statutory/common-law search queries.</li>
+          <li><strong>Step 2 — Sweeps 1 &amp; 2 (TNA &amp; legislation.gov.uk):</strong> Queries The National Archives Find Case Law Atom feed (2001–present) and <code>legislation.gov.uk</code> for UK &amp; Senedd Acts.</li>
+          <li><strong>Step 3 — Sweep 3 (BAILII &amp; Commentary):</strong> Grounds pre-2001 common law &amp; open-access commentary via Google Search, deduplicates, ranks Tier 1–5 <em>stare decisis</em>, and formats strict OSCOLA 4th Edition.</li>
+          <li><strong>Zero-Server BYOK &amp; Offline Cache:</strong> API key stays in browser <code>localStorage</code> and completed packs cache in <code>IndexedDB</code> for zero-token revisiting.</li>
+        </ul>
+      </section>
+    </main>
+  </div>
+
+  <!-- BYOK Settings Modal -->
+  <div id="settingsModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="settingsModalTitle">BYOK API Key &amp; Proxy Settings</h2>
+        <button id="closeSettingsBtn" class="icon-btn dark" type="button" aria-label="Close Settings">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="instructions-box">
+          <h4>How to get a free Google AI Studio API key (3 Steps):</h4>
+          <ol>
+            <li>Visit <a href="https://aistudio.google.com" target="_blank" rel="noopener noreferrer">aistudio.google.com</a> and sign in with your Google account.</li>
+            <li>Click <strong>Get API key</strong> → <strong>Create API key</strong> in a free-tier project.</li>
+            <li>Paste your key below. It is saved only in your browser's <code>localStorage</code> and sent directly to Google Gemini—never to any third-party server.</li>
+          </ol>
+        </div>
+
+        <label class="field-label" for="byokApiKeyInput">Google AI Studio API Key</label>
+        <input id="byokApiKeyInput" type="password" placeholder="AIza..." autocomplete="off" />
+
+        <label class="field-label" for="corsProxyInput">Optional CORS Proxy URL (for TNA / legislation.gov.uk Atom Feeds)</label>
+        <input id="corsProxyInput" type="url" placeholder="https://your-cors-proxy.example.com/?url=" />
+        <p class="muted-small">Optional: If your browser blocks direct cross-origin XML fetches to <code>caselaw.nationalarchives.gov.uk</code> or <code>legislation.gov.uk</code>, supply a CORS proxy prefix. Google Search Grounding still covers both domains if left blank.</p>
+      </div>
+      <div class="modal-footer">
+        <button id="cancelSettingsBtn" class="btn-secondary" type="button">Cancel</button>
+        <button id="saveSettingsBtn" class="btn-primary" type="button">Save Locally</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

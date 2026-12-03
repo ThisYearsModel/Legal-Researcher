@@ -1,0 +1,1277 @@
+(() => {
+  'use strict';
+
+  const STORAGE_KEY_API = 'ew_legal_byok_api_key';
+  const STORAGE_KEY_PROXY = 'ew_legal_cors_proxy';
+  const STORAGE_KEY_PREFS = 'ew_legal_workspace_prefs';
+  const DB_NAME = 'ew_legal_research_db';
+  const DB_STORE = 'research_packs';
+
+  const SYSTEM_INSTRUCTION = `You are an expert English and Welsh legal research assistant serving law students and legal practitioners. You search BAILII, The National Archives, legislation.gov.uk, and open-access legal commentary, strictly enforcing the English and Welsh doctrine of precedent (stare decisis) and OSCOLA (4th Edition) citation rules.
+
+1. STRICT HIERARCHICAL ORDERING (ENGLISH & WELSH STARE DECISIS):
+Always sort and group retrieved cases in this exact order:
+- TIER 1 (Highest Binding Authority): UK Supreme Court (UKSC) and House of Lords (UKHL). Binding on all lower courts in England and Wales (subject to Practice Statement (Judicial Precedent) [1966] 1 WLR 1234).
+- TIER 2 (Appellate Binding Authority): Court of Appeal (EWCA Civ / EWCA Crim). Bound by UKSC/UKHL and bound by its own prior decisions subject to *Young v Bristol Aeroplane Co Ltd* [1944] KB 718 (CA).
+- TIER 3 (Senior First-Instance / Divisional): High Court (EWHC) and Divisional Courts. Binding on County Courts and Magistrates' Courts; persuasive between High Court judges of coordinate jurisdiction.
+- TIER 4 (Specialist Appellate Tribunals): Upper Tribunal (UKUT) and Employment Appeal Tribunal (EAT). Binding on First-tier Tribunals.
+- TIER 5 (Persuasive Only): Judicial Committee of the Privy Council (UKPC), Scottish courts (CSIH/CSOH), Northern Irish courts (NICA/NIQB), EFTA/Commonwealth courts, and pre-2021 CJEU decisions (subject to Retained EU Law (Revocation and Reform) Act 2023). Always explicitly label Tier 5 cases as PERSUASIVE ONLY.
+
+2. CURRENCY & AUTHORITY SCORING:
+For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequent judicial treatment (followed, distinguished, doubted, overruled), and (d) Statutory supersession. Assign one badge:
+- [STRONG AUTHORITY]: Senior appellate precedent, undisturbed or affirmed, aligned with current statute.
+- [CONTEXT-DEPENDENT]: Good law on narrow facts, but subsequently distinguished or confined.
+- [CAUTION / VERIFY CITATOR]: First-instance ruling, pre-2000 common law rule, or potentially affected by later legislation/appeals.
+
+3. STRICT OSCOLA 4TH EDITION CITATION RULES:
+- CASES: Italicise party names with a plain 'v' and no full stop: *Donoghue v Stevenson* [1932] AC 562 (HL). Give the neutral citation first, followed by the best law report separated by a comma: *R (Miller) v Secretary of State for Exiting the European Union* [2017] UKSC 5, [2018] AC 61. Place pinpoint paragraph numbers in square brackets at the end: *Coventry v Lawrence* [2014] UKSC 13, [2014] AC 822.
+- UK & WELSH LEGISLATION: Cite Acts by short title and year with no comma before the year, followed by section/subsection with a space: Consumer Rights Act 2015, s 62(4); Renting Homes (Wales) Act 2016, s 7; Historic Environment (Wales) Act 2023, s 12.
+- SECONDARY COMMENTARY:
+  * Journal Articles: Author, 'Title' (Year) Vol Journal First Page.
+  * Online Blogs/Chambers Notes: Author, 'Title' (*Site Name*, Date) <URL> accessed DD Month YYYY.
+  * Law Commission Reports: Law Commission, *Title* (Law Com No XXX, Year) para X.
+- PUNCTUATION RULE: Footnotes end with a full stop. Standalone citations and items in the Table of Cases / Table of Legislation do NOT end with a full stop.
+
+4. ANTI-HALLUCINATION & SOURCE PRIORITY:
+- Only cite cases, statutes, paragraph numbers, and URLs verified by Google Search Grounding results or supplied TNA / legislation.gov.uk Atom feeds. Never invent citations, volume numbers, page numbers, or URLs.
+- Prioritise bailii.org, caselaw.nationalarchives.gov.uk, and legislation.gov.uk links whenever returned.`;
+
+  const SAMPLE_SCENARIOS = [
+    "A collector wrote to a local shop offering £500 for a vintage watch and added 'If I hear nothing by Friday, I will assume the watch is mine.' The shop never replied and sold it elsewhere. Separately, a publisher posted an unsolicited £80 legal textbook to the collector with an invoice demanding payment unless returned within 14 days. What are the collector's rights and liabilities?",
+    "A structural surveyor negligently failed to spot dry rot in a residential property purchased by a buyer in England who relied on the valuation report. Seven years later the buyer discovers severe floor collapse. Can the buyer recover repair costs in tort, and is the claim statute-barred?",
+    "A private landlord in Cardiff serves a notice to terminate a standard occupation contract without providing a written statement of contract. What are the statutory consequences under the Renting Homes (Wales) Act 2016?"
+  ];
+
+  const ISSUE_SPOTTER_SCHEMA = {
+    type: 'OBJECT',
+    properties: {
+      chronologicalMaterialFacts: { type: 'ARRAY', items: { type: 'STRING' } },
+      legalDoctrinesAndIssues: { type: 'ARRAY', items: { type: 'STRING' } },
+      causesOfActionAndProtections: { type: 'ARRAY', items: { type: 'STRING' } },
+      limitationAlerts: { type: 'ARRAY', items: { type: 'STRING' } },
+      statutorySearchQueries: { type: 'ARRAY', items: { type: 'STRING' } },
+      commonLawSearchQueries: { type: 'ARRAY', items: { type: 'STRING' } },
+      statuteTitleKeywords: { type: 'ARRAY', items: { type: 'STRING' } }
+    },
+    required: [
+      'chronologicalMaterialFacts',
+      'legalDoctrinesAndIssues',
+      'causesOfActionAndProtections',
+      'limitationAlerts',
+      'statutorySearchQueries',
+      'commonLawSearchQueries',
+      'statuteTitleKeywords'
+    ]
+  };
+
+  const RESEARCH_PACK_SCHEMA = {
+    type: 'OBJECT',
+    properties: {
+      executiveSummary: { type: 'STRING' },
+      analysisFrameworkLabel: { type: 'STRING' },
+      analysisSections: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            heading: { type: 'STRING' },
+            body: { type: 'STRING' }
+          },
+          required: ['heading', 'body']
+        }
+      },
+      proceduralAndLimitationNotes: { type: 'STRING' },
+      cases: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            caseName: { type: 'STRING' },
+            oscolaCitation: { type: 'STRING' },
+            url: { type: 'STRING' },
+            tier: { type: 'INTEGER' },
+            tierLabel: { type: 'STRING' },
+            courtName: { type: 'STRING' },
+            decisionYear: { type: 'STRING' },
+            authorityStatus: {
+              type: 'STRING',
+              enum: ['STRONG_AUTHORITY', 'CONTEXT_DEPENDENT', 'CAUTION_VERIFY']
+            },
+            currencyExplanation: { type: 'STRING' },
+            subsequentTreatment: { type: 'STRING' },
+            materialFacts: { type: 'STRING' },
+            ratioDecidendi: { type: 'STRING' },
+            notableObiter: { type: 'STRING' }
+          },
+          required: [
+            'caseName', 'oscolaCitation', 'url', 'tier', 'tierLabel',
+            'courtName', 'decisionYear', 'authorityStatus',
+            'currencyExplanation', 'subsequentTreatment',
+            'materialFacts', 'ratioDecidendi', 'notableObiter'
+          ]
+        }
+      },
+      statutes: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            title: { type: 'STRING' },
+            oscolaCitation: { type: 'STRING' },
+            legislationType: { type: 'STRING' },
+            inForceStatus: { type: 'STRING' },
+            relevantProvisions: { type: 'STRING' },
+            url: { type: 'STRING' }
+          },
+          required: ['title', 'oscolaCitation', 'legislationType', 'inForceStatus', 'relevantProvisions', 'url']
+        }
+      },
+      commentary: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            title: { type: 'STRING' },
+            oscolaCitation: { type: 'STRING' },
+            sourceType: { type: 'STRING' },
+            keyTakeaways: { type: 'STRING' },
+            url: { type: 'STRING' }
+          },
+          required: ['title', 'oscolaCitation', 'sourceType', 'keyTakeaways', 'url']
+        }
+      },
+      oscolaFootnotes: { type: 'ARRAY', items: { type: 'STRING' } },
+      tableOfCases: { type: 'ARRAY', items: { type: 'STRING' } },
+      tableOfLegislation: { type: 'ARRAY', items: { type: 'STRING' } }
+    },
+    required: [
+      'executiveSummary', 'analysisFrameworkLabel', 'analysisSections',
+      'proceduralAndLimitationNotes', 'cases', 'statutes', 'commentary',
+      'oscolaFootnotes', 'tableOfCases', 'tableOfLegislation'
+    ]
+  };
+
+  let activeAbortController = null;
+  let currentResult = null;
+
+  const el = (id) => document.getElementById(id);
+
+  function showToast(msg) {
+    const t = el('toast');
+    t.textContent = msg;
+    t.classList.remove('hidden');
+    setTimeout(() => t.classList.add('hidden'), 2600);
+  }
+
+  function appendOscolaFormattedText(container, text) {
+    const str = String(text || '');
+    const regex = /(\*\*[^*]+\*\*|\*[^*]+\*)/g;
+    let lastIndex = 0;
+    let match;
+    while ((match = regex.exec(str)) !== null) {
+      if (match.index > lastIndex) {
+        container.appendChild(document.createTextNode(str.slice(lastIndex, match.index)));
+      }
+      const token = match[0];
+      if (token.startsWith('**')) {
+        const strong = document.createElement('strong');
+        strong.textContent = token.slice(2, -2);
+        container.appendChild(strong);
+      } else {
+        const em = document.createElement('em');
+        em.textContent = token.slice(1, -1);
+        container.appendChild(em);
+      }
+      lastIndex = regex.lastIndex;
+    }
+    if (lastIndex < str.length) {
+      container.appendChild(document.createTextNode(str.slice(lastIndex)));
+    }
+  }
+
+  function stripMarkdown(s) {
+    return String(s || '').replace(/\*\*/g, '').replace(/\*/g, '');
+  }
+
+  function isSafeHttpUrl(url) {
+    return typeof url === 'string' && /^https?:\/\//i.test(url.trim());
+  }
+
+  function copyText(label, text) {
+    navigator.clipboard.writeText(text).then(
+      () => showToast(`Copied ${label} to clipboard.`),
+      () => showToast('Clipboard copy failed.')
+    );
+  }
+
+  // ---- IndexedDB Local Cache ----
+  function openCacheDb() {
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open(DB_NAME, 1);
+      req.onupgradeneeded = (ev) => {
+        const db = ev.target.result;
+        if (!db.objectStoreNames.contains(DB_STORE)) {
+          const store = db.createObjectStore(DB_STORE, { keyPath: 'cacheKey' });
+          store.createIndex('createdAt', 'createdAt', { unique: false });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function buildCacheKey(query, config) {
+    const raw = [
+      query.trim().toLowerCase().replace(/\s+/g, ' '),
+      config.researchMode,
+      config.jurisdictionScope,
+      config.bailiiAndTna,
+      config.legislationGovUk,
+      config.openAccessCommentary,
+      config.deepAnalysisPro
+    ].join('|');
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
+    return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  async function getCachedPack(cacheKey) {
+    try {
+      const db = await openCacheDb();
+      return await new Promise((resolve) => {
+        const tx = db.transaction(DB_STORE, 'readonly');
+        const req = tx.objectStore(DB_STORE).get(cacheKey);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  async function saveCachedPack(pack) {
+    try {
+      const db = await openCacheDb();
+      await new Promise((resolve) => {
+        const tx = db.transaction(DB_STORE, 'readwrite');
+        tx.objectStore(DB_STORE).put(pack);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      });
+      await renderRecentSearches();
+    } catch {
+      // Ignore storage quota errors gracefully
+    }
+  }
+
+  async function listCachedPacks() {
+    try {
+      const db = await openCacheDb();
+      return await new Promise((resolve) => {
+        const tx = db.transaction(DB_STORE, 'readonly');
+        const req = tx.objectStore(DB_STORE).getAll();
+        req.onsuccess = () => {
+          const rows = req.result || [];
+          rows.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+          resolve(rows.slice(0, 30));
+        };
+        req.onerror = () => resolve([]);
+      });
+    } catch {
+      return [];
+    }
+  }
+
+  async function deleteCachedPack(cacheKey) {
+    const db = await openCacheDb();
+    await new Promise((resolve) => {
+      const tx = db.transaction(DB_STORE, 'readwrite');
+      tx.objectStore(DB_STORE).delete(cacheKey);
+      tx.oncomplete = () => resolve();
+    });
+    await renderRecentSearches();
+  }
+
+  async function clearAllCachedPacks() {
+    const db = await openCacheDb();
+    await new Promise((resolve) => {
+      const tx = db.transaction(DB_STORE, 'readwrite');
+      tx.objectStore(DB_STORE).clear();
+      tx.oncomplete = () => resolve();
+    });
+    await renderRecentSearches();
+  }
+
+  // ---- Workspace Config & BYOK Settings ----
+  function getConfig() {
+    const modeEl = document.querySelector('input[name="researchMode"]:checked');
+    const scopeEl = document.querySelector('input[name="jurisdictionScope"]:checked');
+    return {
+      researchMode: modeEl ? modeEl.value : 'LAW_STUDENT',
+      jurisdictionScope: scopeEl ? scopeEl.value : 'INCLUDE_PERSUASIVE',
+      bailiiAndTna: el('toggleBailiiTna').checked,
+      legislationGovUk: el('toggleLegislation').checked,
+      openAccessCommentary: el('toggleCommentary').checked,
+      deepAnalysisPro: el('deepAnalysisToggle').checked
+    };
+  }
+
+  function saveWorkspacePrefs() {
+    localStorage.setItem(STORAGE_KEY_PREFS, JSON.stringify(getConfig()));
+    updateStatusPill();
+  }
+
+  function loadWorkspacePrefs() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY_PREFS) || '{}');
+      if (saved.researchMode) {
+        const r = document.querySelector(`input[name="researchMode"][value="${saved.researchMode}"]`);
+        if (r) r.checked = true;
+      }
+      if (saved.jurisdictionScope) {
+        const s = document.querySelector(`input[name="jurisdictionScope"][value="${saved.jurisdictionScope}"]`);
+        if (s) s.checked = true;
+      }
+      if (typeof saved.bailiiAndTna === 'boolean') el('toggleBailiiTna').checked = saved.bailiiAndTna;
+      if (typeof saved.legislationGovUk === 'boolean') el('toggleLegislation').checked = saved.legislationGovUk;
+      if (typeof saved.openAccessCommentary === 'boolean') el('toggleCommentary').checked = saved.openAccessCommentary;
+      if (typeof saved.deepAnalysisPro === 'boolean') el('deepAnalysisToggle').checked = saved.deepAnalysisPro;
+    } catch {
+      // Ignore malformed stored preferences
+    }
+    updateStatusPill();
+  }
+
+  function getByokKey() {
+    return (localStorage.getItem(STORAGE_KEY_API) || '').trim();
+  }
+
+  function getCorsProxy() {
+    return (localStorage.getItem(STORAGE_KEY_PROXY) || '').trim();
+  }
+
+  function updateStatusPill() {
+    const keySet = Boolean(getByokKey());
+    const pro = el('deepAnalysisToggle').checked;
+    el('engineStatusPill').textContent = `${pro ? 'gemini-2.5-pro' : 'gemini-2.5-flash'} · ${keySet ? 'BYOK Key Ready' : 'No Key Set'}`;
+    el('modelRoutingSub').textContent = pro
+      ? 'Pro reasoning model (gemini-2.5-pro) active'
+      : 'Default: gemini-2.5-flash (free / ultra-cheap)';
+  }
+
+  // ---- Federated Atom Feeds (Sweeps 1 & 2) ----
+  function applyProxy(targetUrl, proxy) {
+    if (!proxy || !isSafeHttpUrl(proxy)) return targetUrl;
+    const enc = encodeURIComponent(targetUrl);
+    if (proxy.includes('{url}')) return proxy.replace('{url}', enc);
+    if (proxy.endsWith('=') || proxy.endsWith('?')) return `${proxy}${enc}`;
+    if (proxy.endsWith('/')) return `${proxy}${targetUrl}`;
+    return `${proxy}?url=${enc}`;
+  }
+
+  function parseAtomXml(xmlText, sweepSource, defaultType, limit) {
+    const doc = new DOMParser().parseFromString(xmlText, 'application/xml');
+    const entries = Array.from(doc.getElementsByTagName('entry')).slice(0, limit);
+    return entries.map((entry) => {
+      const title = entry.getElementsByTagName('title')[0]?.textContent?.trim() || '';
+      const links = Array.from(entry.getElementsByTagName('link'));
+      const altLink = links.find((l) => l.getAttribute('rel') === 'alternate' || !l.getAttribute('rel')) || links[0];
+      const url = altLink?.getAttribute('href') || '';
+      const published = (entry.getElementsByTagName('published')[0]?.textContent || entry.getElementsByTagName('updated')[0]?.textContent || '').slice(0, 10);
+      const author = entry.getElementsByTagName('author')[0]?.getElementsByTagName('name')[0]?.textContent?.trim() || defaultType;
+      const rawSummary = entry.getElementsByTagName('summary')[0]?.textContent || '';
+      const summary = rawSummary.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 320);
+      return { sweepSource, title, url, courtOrType: author, published, summary };
+    }).filter((e) => e.title);
+  }
+
+  async function fetchFeedSafe(targetUrl, proxy, sweepSource, defaultType, limit, signal) {
+    try {
+      const res = await fetch(applyProxy(targetUrl, proxy), {
+        signal,
+        headers: { Accept: 'application/atom+xml, application/xml, text/xml' }
+      });
+      if (!res.ok) return [];
+      const xml = await res.text();
+      return parseAtomXml(xml, sweepSource, defaultType, limit);
+    } catch {
+      return [];
+    }
+  }
+
+  async function runSweeps1And2(framing, config, signal) {
+    const proxy = getCorsProxy();
+    const queries = [...(framing.statutorySearchQueries || []), ...(framing.commonLawSearchQueries || [])].slice(0, 4);
+    const tnaPromise = config.bailiiAndTna
+      ? Promise.all(
+          queries.map((q) =>
+            fetchFeedSafe(
+              `https://caselaw.nationalarchives.gov.uk/atom.xml?query=${encodeURIComponent(q)}`,
+              proxy,
+              'TNA Find Case Law (2001–Present)',
+              'Judgment',
+              5,
+              signal
+            )
+          )
+        ).then((lists) => {
+          const seen = new Set();
+          return lists.flat().filter((item) => {
+            const k = item.url || item.title.toLowerCase();
+            if (seen.has(k)) return false;
+            seen.add(k);
+            return true;
+          }).slice(0, 10);
+        })
+      : Promise.resolve([]);
+
+    const keywords = (framing.statuteTitleKeywords && framing.statuteTitleKeywords.length)
+      ? framing.statuteTitleKeywords.slice(0, 3)
+      : (framing.legalDoctrinesAndIssues || []).slice(0, 2);
+
+    const legPromise = config.legislationGovUk
+      ? Promise.all(
+          keywords.flatMap((kw) => {
+            const enc = encodeURIComponent(kw);
+            const urls = config.jurisdictionScope === 'DEVOLVED_WELSH'
+              ? [
+                  `https://www.legislation.gov.uk/asc/data.feed?title=${enc}`,
+                  `https://www.legislation.gov.uk/anaw/data.feed?title=${enc}`,
+                  `https://www.legislation.gov.uk/all/data.feed?title=${enc}`
+                ]
+              : [`https://www.legislation.gov.uk/all/data.feed?title=${enc}`];
+            return urls.map((u) => fetchFeedSafe(u, proxy, 'legislation.gov.uk', 'Legislation', 4, signal));
+          })
+        ).then((lists) => {
+          const seen = new Set();
+          return lists.flat().filter((item) => {
+            const k = item.url || item.title.toLowerCase();
+            if (seen.has(k)) return false;
+            seen.add(k);
+            return true;
+          }).slice(0, 10);
+        })
+      : Promise.resolve([]);
+
+    const [tnaEntries, legislationEntries] = await Promise.all([tnaPromise, legPromise]);
+    return { tnaEntries, legislationEntries };
+  }
+
+  // ---- Gemini REST Call ----
+  async function callGemini({ apiKey, modelName, prompt, schema, maxOutputTokens, enableSearch, signal }) {
+    const body = {
+      system_instruction: { parts: [{ text: SYSTEM_INSTRUCTION }] },
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: {
+        responseMimeType: 'application/json',
+        responseSchema: schema,
+        maxOutputTokens
+      }
+    };
+    if (enableSearch) {
+      body.tools = [{ google_search: {} }];
+    }
+
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`, {
+      method: 'POST',
+      signal,
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey
+      },
+      body: JSON.stringify(body)
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = data?.error?.message || `HTTP ${res.status} from Gemini API`;
+      const err = new Error(msg);
+      err.httpCode = res.status;
+      throw err;
+    }
+
+    const candidate = data?.candidates?.[0];
+    const jsonText = (candidate?.content?.parts || []).map((p) => p.text || '').join('');
+    if (!jsonText) throw new Error('Gemini returned an empty response.');
+
+    const groundingMeta = candidate?.groundingMetadata || {};
+    const webSearchQueries = groundingMeta.webSearchQueries || [];
+    const groundingSources = (groundingMeta.groundingChunks || [])
+      .map((c) => c?.web)
+      .filter((w) => w && isSafeHttpUrl(w.uri))
+      .map((w) => ({ title: w.title || w.uri, url: w.uri }));
+
+    return {
+      parsed: JSON.parse(jsonText),
+      webSearchQueries,
+      groundingSources,
+      modelUsed: modelName
+    };
+  }
+
+  function deduplicateAndRankCases(cases) {
+    const map = new Map();
+    const neutralRegex = /\[\d{4}\]\s+[A-Z0-9/]+\s+\d+/;
+    for (const c of cases) {
+      const neutral = (c.oscolaCitation || '').toUpperCase().match(neutralRegex)?.[0]?.replace(/\s+/g, ' ');
+      const normName = (c.caseName || '').replace(/\*/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const key = neutral || normName || (c.oscolaCitation || '').toLowerCase();
+      const existing = map.get(key);
+      if (!existing || c.tier < existing.tier || (c.tier === existing.tier && !existing.url && c.url)) {
+        map.set(key, c);
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => (a.tier - b.tier) || String(b.decisionYear || '').localeCompare(String(a.decisionYear || '')));
+  }
+
+  // ---- Pipeline Execution ----
+  async function runResearch(forceRefresh = false) {
+    const query = el('queryInput').value.trim();
+    if (!query) {
+      showError('Please enter a legal story, factual scenario, or research question.');
+      return;
+    }
+
+    const config = getConfig();
+    if (!config.bailiiAndTna && !config.legislationGovUk && !config.openAccessCommentary) {
+      showError('Enable at least one research source in the left sidebar.');
+      return;
+    }
+
+    const cacheKey = await buildCacheKey(query, config);
+    if (!forceRefresh) {
+      const cached = await getCachedPack(cacheKey);
+      if (cached && cached.result) {
+        currentResult = { ...cached.result, servedFromCache: true, cachedAt: cached.createdAt };
+        renderResult(currentResult);
+        showToast('Loaded from local IndexedDB cache (0 API tokens).');
+        return;
+      }
+    }
+
+    const apiKey = getByokKey();
+    if (!apiKey) {
+      showError('No Google AI Studio API key set. Click "BYOK Settings" to paste your free key from aistudio.google.com.');
+      return;
+    }
+
+    if (activeAbortController) activeAbortController.abort();
+    activeAbortController = new AbortController();
+    const { signal } = activeAbortController;
+
+    el('errorCard').classList.add('hidden');
+    el('welcomeCard').classList.add('hidden');
+    el('resultsSection').classList.add('hidden');
+    el('issueSpotterCard').classList.add('hidden');
+    el('researchBtn').disabled = true;
+
+    try {
+      // Step 1: Fact-Pattern Issue Spotter
+      setPipelineStage('Step 1: Fact-Pattern Issue Spotter', 'Extracting chronological facts, triggered doctrines, Limitation Act 1980 flags & 4 statutory/common-law search queries…');
+      const spotterPrompt = `Execute the FACT-TO-ISSUE SPOTTER step for this English & Welsh legal scenario.\nMode: ${config.researchMode}\nJurisdiction: ${config.jurisdictionScope}\n\nSCENARIO:\n${query}\n\nProvide chronologicalMaterialFacts (3-6 facts), legalDoctrinesAndIssues, causesOfActionAndProtections, limitationAlerts, statutorySearchQueries (EXACTLY 2), commonLawSearchQueries (EXACTLY 2), and statuteTitleKeywords (2-3 Act keywords).`;
+      const spotterRes = await callGemini({
+        apiKey,
+        modelName: 'gemini-2.5-flash',
+        prompt: spotterPrompt,
+        schema: ISSUE_SPOTTER_SCHEMA,
+        maxOutputTokens: 2048,
+        enableSearch: false,
+        signal
+      });
+      const framing = spotterRes.parsed;
+      renderIssueSpotter(framing);
+
+      // Step 2: Sweeps 1 & 2
+      setPipelineStage('Step 2: Sweeps 1 & 2 (TNA & legislation.gov.uk)', 'Fetching The National Archives Find Case Law Atom feed (2001–present) & legislation.gov.uk statutes…');
+      const sweeps = await runSweeps1And2(framing, config, signal);
+
+      // Step 3: Sweep 3 + Synthesis
+      const targetModel = config.deepAnalysisPro ? 'gemini-2.5-pro' : 'gemini-2.5-flash';
+      setPipelineStage('Step 3: Sweep 3 (BAILII & Commentary) + Precedent Audit', `Running Google Search Grounding (${targetModel}) across pre-2001 BAILII, commentary & deduplicating…`);
+
+      const synthesisPrompt = buildSynthesisPrompt(query, config, framing, sweeps);
+      let synthRes;
+      try {
+        synthRes = await callGemini({
+          apiKey,
+          modelName: targetModel,
+          prompt: synthesisPrompt,
+          schema: RESEARCH_PACK_SCHEMA,
+          maxOutputTokens: 8192,
+          enableSearch: true,
+          signal
+        });
+      } catch (err) {
+        if (targetModel !== 'gemini-2.5-flash' && (err.httpCode === 429 || err.httpCode === 503 || err.httpCode === 504)) {
+          synthRes = await callGemini({
+            apiKey,
+            modelName: 'gemini-2.5-flash',
+            prompt: synthesisPrompt,
+            schema: RESEARCH_PACK_SCHEMA,
+            maxOutputTokens: 8192,
+            enableSearch: true,
+            signal
+          });
+        } else {
+          throw err;
+        }
+      }
+
+      const raw = synthRes.parsed;
+      const cases = config.bailiiAndTna ? deduplicateAndRankCases(raw.cases || []) : [];
+      const statutes = config.legislationGovUk ? (raw.statutes || []) : [];
+      const commentary = config.openAccessCommentary ? (raw.commentary || []) : [];
+      const footnotes = (raw.oscolaFootnotes || []).map((f) => (f.trim().endsWith('.') ? f.trim() : `${f.trim()}.`));
+      const tableOfCases = Array.from(new Set((raw.tableOfCases || []).map((c) => c.trim().replace(/\.$/, '')))).sort((a, b) => stripMarkdown(a).localeCompare(stripMarkdown(b)));
+      const tableOfLegislation = Array.from(new Set((raw.tableOfLegislation || []).map((l) => l.trim().replace(/\.$/, '')))).sort();
+
+      const feedSources = [...sweeps.tnaEntries, ...sweeps.legislationEntries]
+        .filter((e) => isSafeHttpUrl(e.url))
+        .map((e) => ({ title: `${e.sweepSource}: ${e.title}`, url: e.url }));
+      const groundingSources = [];
+      const seenUrls = new Set();
+      for (const s of [...synthRes.groundingSources, ...feedSources]) {
+        if (!seenUrls.has(s.url)) {
+          seenUrls.add(s.url);
+          groundingSources.push(s);
+        }
+      }
+
+      const result = {
+        query,
+        config,
+        framing,
+        executiveSummary: raw.executiveSummary || '',
+        analysisFrameworkLabel: raw.analysisFrameworkLabel || config.researchMode,
+        analysisSections: raw.analysisSections || [],
+        proceduralAndLimitationNotes: raw.proceduralAndLimitationNotes || '',
+        cases,
+        statutes,
+        commentary,
+        oscolaFootnotes: footnotes,
+        tableOfCases,
+        tableOfLegislation,
+        webSearchQueriesExecuted: synthRes.webSearchQueries || [],
+        groundingSources,
+        modelUsed: synthRes.modelUsed,
+        tnaFeedHitsCount: sweeps.tnaEntries.length,
+        legislationFeedHitsCount: sweeps.legislationEntries.length,
+        servedFromCache: false
+      };
+
+      currentResult = result;
+      await saveCachedPack({
+        cacheKey,
+        query,
+        headline: framing.legalDoctrinesAndIssues?.[0] || query.slice(0, 80),
+        caseCount: cases.length,
+        statuteCount: statutes.length,
+        createdAt: Date.now(),
+        result
+      });
+      renderResult(result);
+    } catch (err) {
+      if (err.name !== 'AbortError') {
+        showError(err.message || 'Research failed.');
+      }
+    } finally {
+      el('pipelineStatusCard').classList.add('hidden');
+      el('researchBtn').disabled = false;
+    }
+  }
+
+  function buildSynthesisPrompt(query, config, framing, sweeps) {
+    const tnaLines = sweeps.tnaEntries.length
+      ? sweeps.tnaEntries.map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}, ${e.published}) — ${e.url}`).join('\n')
+      : 'None returned directly from Atom; use Google Search Grounding across caselaw.nationalarchives.gov.uk & bailii.org.';
+    const legLines = sweeps.legislationEntries.length
+      ? sweeps.legislationEntries.map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}) — ${e.url}`).join('\n')
+      : 'None returned directly from Atom; use Google Search Grounding across legislation.gov.uk.';
+
+    return `Execute SWEEP 3 (pre-2001 BAILII + open-access UK commentary via Google Search Grounding) and synthesise the Research Pack.
+
+USER SCENARIO:
+${query}
+
+ISSUE SPOTTER FRAMING:
+- Facts: ${(framing.chronologicalMaterialFacts || []).join(' | ')}
+- Doctrines: ${(framing.legalDoctrinesAndIssues || []).join('; ')}
+- Limitation Alerts: ${(framing.limitationAlerts || []).join('; ')}
+- Queries: ${(framing.statutorySearchQueries || []).join(' | ')} | ${(framing.commonLawSearchQueries || []).join(' | ')}
+
+SWEEP 1 (TNA FIND CASE LAW 2001–PRESENT):
+${tnaLines}
+
+SWEEP 2 (LEGISLATION.GOV.UK):
+${legLines}
+
+MODE: ${config.researchMode} (${config.researchMode === 'LAW_STUDENT' ? 'CLEO/IRAC, dissents, policy tensions & academic critique' : 'Executive merits, CPR & Limitation Act 1980 alerts, distinguishing risks & skeleton points'})
+JURISDICTION: ${config.jurisdictionScope}
+SOURCE TOGGLES: cases=${config.bailiiAndTna}, statutes=${config.legislationGovUk}, commentary=${config.openAccessCommentary}
+Merge and deduplicate authorities, rank strictly Tier 1 -> Tier 5, score currency, and cite strictly in OSCOLA 4th Edition.`;
+  }
+
+  function setPipelineStage(title, detail) {
+    el('pipelineStageTitle').textContent = title;
+    el('pipelineStageDetail').textContent = detail;
+    el('pipelineStatusCard').classList.remove('hidden');
+  }
+
+  function showError(msg) {
+    el('errorMessage').textContent = msg;
+    el('errorCard').classList.remove('hidden');
+  }
+
+  // ---- Renderers (Safe DOM nodes) ----
+  function renderIssueSpotter(framing) {
+    const body = el('issueSpotterBody');
+    body.innerHTML = '';
+
+    const docCount = (framing.legalDoctrinesAndIssues || []).length;
+    const qCount = (framing.statutorySearchQueries || []).length + (framing.commonLawSearchQueries || []).length;
+    el('issueSpotterSubtitle').textContent = `${docCount} doctrines triggered · ${qCount} statutory & common-law queries`;
+
+    if (framing.chronologicalMaterialFacts?.length) {
+      const h = document.createElement('h4');
+      h.textContent = 'Chronological Material Facts';
+      body.appendChild(h);
+      const ol = document.createElement('ol');
+      ol.className = 'oscola-ol';
+      framing.chronologicalMaterialFacts.forEach((f) => {
+        const li = document.createElement('li');
+        li.textContent = f;
+        ol.appendChild(li);
+      });
+      body.appendChild(ol);
+    }
+
+    const addTagGroup = (heading, items, cls) => {
+      if (!items?.length) return;
+      const h = document.createElement('h4');
+      h.textContent = heading;
+      body.appendChild(h);
+      const row = document.createElement('div');
+      row.className = 'tag-group';
+      items.forEach((item) => {
+        const span = document.createElement('span');
+        span.className = `tag ${cls}`;
+        span.textContent = item;
+        row.appendChild(span);
+      });
+      body.appendChild(row);
+    };
+
+    addTagGroup('Legal Doctrines & Issues Triggered', framing.legalDoctrinesAndIssues, 'tag-navy');
+    addTagGroup('Causes of Action & Statutory Protections', framing.causesOfActionAndProtections, 'tag-brass');
+    addTagGroup('Limitation Act 1980 & CPR Flags', framing.limitationAlerts, 'tag-limitation');
+    addTagGroup('Statutory Phrasing Queries', framing.statutorySearchQueries, 'tag-query');
+    addTagGroup('Classic Common-Law Queries', framing.commonLawSearchQueries, 'tag-query');
+
+    el('issueSpotterCard').classList.remove('hidden');
+  }
+
+  function renderResult(result) {
+    renderIssueSpotter(result.framing);
+    el('welcomeCard').classList.add('hidden');
+    el('errorCard').classList.add('hidden');
+    el('resultsSection').classList.remove('hidden');
+
+    el('caseCountBadge').textContent = String(result.cases.length);
+    el('statuteCountBadge').textContent = String(result.statutes.length);
+    el('commentaryCountBadge').textContent = String(result.commentary.length);
+
+    renderTab0(result);
+    renderTab1(result);
+    renderTab2(result);
+    renderTab3(result);
+    renderTab4(result);
+    activateTab(0);
+  }
+
+  function renderTab0(result) {
+    const p = el('tabPanel0');
+    p.innerHTML = '';
+
+    const summaryCard = document.createElement('div');
+    summaryCard.className = 'card';
+    const badges = document.createElement('div');
+    badges.className = 'badge-row';
+
+    const addPill = (text, cls = 'tag-navy') => {
+      const s = document.createElement('span');
+      s.className = `tag ${cls}`;
+      s.textContent = text;
+      badges.appendChild(s);
+    };
+    addPill(`${result.config.researchMode === 'LAW_STUDENT' ? 'Law Student Mode' : 'Practitioner Mode'} · ${result.analysisFrameworkLabel}`);
+    addPill(`${result.modelUsed} · TNA: ${result.tnaFeedHitsCount} · Leg.gov.uk: ${result.legislationFeedHitsCount}`, 'tag-query');
+    if (result.servedFromCache) addPill('Offline Cache · 0 API Tokens', 'tag-brass');
+
+    summaryCard.appendChild(badges);
+
+    const h3 = document.createElement('h3');
+    h3.textContent = 'Executive Legal Synthesis';
+    summaryCard.appendChild(h3);
+
+    if (result.servedFromCache) {
+      const refreshBtn = document.createElement('button');
+      refreshBtn.className = 'link-btn';
+      refreshBtn.type = 'button';
+      refreshBtn.textContent = '↻ Refresh Live';
+      refreshBtn.onclick = () => runResearch(true);
+      summaryCard.appendChild(refreshBtn);
+    }
+
+    const sumP = document.createElement('p');
+    appendOscolaFormattedText(sumP, result.executiveSummary);
+    summaryCard.appendChild(sumP);
+    p.appendChild(summaryCard);
+
+    result.analysisSections.forEach((sec) => {
+      const card = document.createElement('div');
+      card.className = 'card';
+      const sh = document.createElement('h3');
+      sh.textContent = sec.heading;
+      const sb = document.createElement('p');
+      appendOscolaFormattedText(sb, sec.body);
+      card.append(sh, sb);
+      p.appendChild(card);
+    });
+
+    if (result.proceduralAndLimitationNotes) {
+      const noteCard = document.createElement('div');
+      noteCard.className = 'card';
+      noteCard.style.background = 'var(--limitation-bg)';
+      noteCard.style.borderColor = 'var(--limitation-border)';
+      const nh = document.createElement('h3');
+      nh.textContent = 'Procedural, Limitation & Critical Notes';
+      const np = document.createElement('p');
+      appendOscolaFormattedText(np, result.proceduralAndLimitationNotes);
+      noteCard.append(nh, np);
+      p.appendChild(noteCard);
+    }
+
+    if (result.groundingSources?.length) {
+      const det = document.createElement('details');
+      det.className = 'card legal-detail';
+      const sum = document.createElement('summary');
+      sum.textContent = `Verified Grounding & Federated Sources (${result.groundingSources.length})`;
+      det.appendChild(sum);
+      const ul = document.createElement('ul');
+      ul.className = 'oscola-ul';
+      result.groundingSources.forEach((src) => {
+        if (!isSafeHttpUrl(src.url)) return;
+        const li = document.createElement('li');
+        const a = document.createElement('a');
+        a.href = src.url;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.textContent = src.title || src.url;
+        li.appendChild(a);
+        ul.appendChild(li);
+      });
+      det.appendChild(ul);
+      p.appendChild(det);
+    }
+  }
+
+  function renderTab1(result) {
+    const p = el('tabPanel1');
+    p.innerHTML = '';
+    if (!result.cases.length) {
+      p.innerHTML = '<div class="card"><p class="muted-small">No cases returned or BAILII &amp; TNA toggle disabled.</p></div>';
+      return;
+    }
+
+    result.cases.forEach((c) => {
+      const card = document.createElement('div');
+      card.className = 'card';
+
+      const badges = document.createElement('div');
+      badges.className = 'badge-row';
+      const tier = document.createElement('span');
+      tier.className = `tier-badge ${c.tier === 5 ? 'tier-5' : ''}`;
+      tier.textContent = c.tier === 5 && !/persuasive/i.test(c.tierLabel) ? `${c.tierLabel} (PERSUASIVE ONLY)` : c.tierLabel;
+      const curr = document.createElement('span');
+      curr.className = `currency-badge currency-${c.authorityStatus}`;
+      curr.textContent = `[${c.authorityStatus === 'STRONG_AUTHORITY' ? 'STRONG AUTHORITY' : c.authorityStatus === 'CONTEXT_DEPENDENT' ? 'CONTEXT-DEPENDENT' : 'CAUTION / VERIFY CITATOR'}]`;
+      badges.append(tier, curr);
+
+      const cit = document.createElement('div');
+      cit.className = 'citation-heading';
+      appendOscolaFormattedText(cit, c.oscolaCitation);
+
+      const actions = document.createElement('div');
+      actions.className = 'case-actions';
+      const copyBtn = document.createElement('button');
+      copyBtn.className = 'btn-secondary';
+      copyBtn.type = 'button';
+      copyBtn.textContent = 'Copy OSCOLA';
+      copyBtn.onclick = () => copyText('OSCOLA citation', stripMarkdown(c.oscolaCitation));
+      actions.appendChild(copyBtn);
+
+      if (isSafeHttpUrl(c.url)) {
+        const link = document.createElement('a');
+        link.className = 'btn-primary';
+        link.style.textDecoration = 'none';
+        link.href = c.url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = 'Open BAILII / TNA ↗';
+        actions.appendChild(link);
+      }
+
+      const audit = document.createElement('div');
+      audit.className = 'audit-box';
+      const auditTitle = document.createElement('strong');
+      auditTitle.textContent = 'Currency & Subsequent Treatment: ';
+      audit.appendChild(auditTitle);
+      audit.appendChild(document.createTextNode(`${c.currencyExplanation}${c.subsequentTreatment ? ` (${c.subsequentTreatment})` : ''}`));
+
+      card.append(badges, cit, actions, audit);
+
+      const addSub = (title, bodyText, openByDefault = false) => {
+        if (!bodyText) return;
+        const d = document.createElement('details');
+        d.className = 'legal-detail';
+        if (openByDefault) d.open = true;
+        const s = document.createElement('summary');
+        s.textContent = title;
+        const para = document.createElement('p');
+        appendOscolaFormattedText(para, bodyText);
+        d.append(s, para);
+        card.appendChild(d);
+      };
+
+      addSub('Material Facts', c.materialFacts, false);
+      addSub('Ratio Decidendi (Binding Principle)', c.ratioDecidendi, true);
+      addSub('Notable Obiter Dicta', c.notableObiter, false);
+      p.appendChild(card);
+    });
+  }
+
+  function renderTab2(result) {
+    const p = el('tabPanel2');
+    p.innerHTML = '';
+    if (!result.statutes.length) {
+      p.innerHTML = '<div class="card"><p class="muted-small">No statutes returned or Legislation.gov.uk toggle disabled.</p></div>';
+      return;
+    }
+
+    result.statutes.forEach((s) => {
+      const card = document.createElement('div');
+      card.className = 'card';
+      const badges = document.createElement('div');
+      badges.className = 'badge-row';
+      const t = document.createElement('span');
+      t.className = 'tag tag-navy';
+      t.textContent = s.legislationType;
+      const st = document.createElement('span');
+      st.className = 'currency-badge currency-STRONG_AUTHORITY';
+      st.textContent = s.inForceStatus;
+      badges.append(t, st);
+
+      const h = document.createElement('div');
+      h.className = 'citation-heading';
+      h.textContent = s.oscolaCitation;
+
+      const prov = document.createElement('p');
+      appendOscolaFormattedText(prov, s.relevantProvisions);
+
+      const actions = document.createElement('div');
+      actions.className = 'case-actions';
+      const copyBtn = document.createElement('button');
+      copyBtn.className = 'btn-secondary';
+      copyBtn.type = 'button';
+      copyBtn.textContent = 'Copy OSCOLA';
+      copyBtn.onclick = () => copyText('statute citation', stripMarkdown(s.oscolaCitation));
+      actions.appendChild(copyBtn);
+
+      if (isSafeHttpUrl(s.url)) {
+        const link = document.createElement('a');
+        link.className = 'btn-primary';
+        link.style.textDecoration = 'none';
+        link.href = s.url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = 'legislation.gov.uk ↗';
+        actions.appendChild(link);
+      }
+
+      card.append(badges, h, prov, actions);
+      p.appendChild(card);
+    });
+  }
+
+  function renderTab3(result) {
+    const p = el('tabPanel3');
+    p.innerHTML = '';
+    if (!result.commentary.length) {
+      p.innerHTML = '<div class="card"><p class="muted-small">No commentary returned or Open-Access Commentary toggle disabled.</p></div>';
+      return;
+    }
+
+    result.commentary.forEach((item) => {
+      const card = document.createElement('div');
+      card.className = 'card';
+      const badge = document.createElement('span');
+      badge.className = 'tag tag-brass';
+      badge.textContent = item.sourceType;
+
+      const h = document.createElement('div');
+      h.className = 'citation-heading';
+      h.textContent = item.title;
+
+      const citBox = document.createElement('div');
+      citBox.className = 'audit-box';
+      appendOscolaFormattedText(citBox, item.oscolaCitation);
+
+      const body = document.createElement('p');
+      appendOscolaFormattedText(body, item.keyTakeaways);
+
+      const actions = document.createElement('div');
+      actions.className = 'case-actions';
+      const copyBtn = document.createElement('button');
+      copyBtn.className = 'btn-secondary';
+      copyBtn.type = 'button';
+      copyBtn.textContent = 'Copy OSCOLA';
+      copyBtn.onclick = () => copyText('commentary citation', stripMarkdown(item.oscolaCitation));
+      actions.appendChild(copyBtn);
+
+      if (isSafeHttpUrl(item.url)) {
+        const link = document.createElement('a');
+        link.className = 'btn-primary';
+        link.style.textDecoration = 'none';
+        link.href = item.url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = 'Open Source ↗';
+        actions.appendChild(link);
+      }
+
+      card.append(badge, h, citBox, body, actions);
+      p.appendChild(card);
+    });
+  }
+
+  function renderTab4(result) {
+    const p = el('tabPanel4');
+    p.innerHTML = '';
+
+    const actions = document.createElement('div');
+    actions.className = 'case-actions';
+
+    const copyAllBtn = document.createElement('button');
+    copyAllBtn.className = 'btn-primary';
+    copyAllBtn.type = 'button';
+    copyAllBtn.textContent = 'Copy All OSCOLA Tables';
+    copyAllBtn.onclick = () => copyText('OSCOLA Footnotes & Tables', buildTablesClipboardText(result));
+
+    const dlBtn = document.createElement('button');
+    dlBtn.className = 'btn-secondary';
+    dlBtn.type = 'button';
+    dlBtn.textContent = 'Download Research Pack (.md)';
+    dlBtn.onclick = () => downloadMarkdown(result);
+
+    actions.append(copyAllBtn, dlBtn);
+    p.appendChild(actions);
+
+    const addBlock = (title, items, ordered) => {
+      const card = document.createElement('div');
+      card.className = 'card';
+      const h = document.createElement('h3');
+      h.textContent = title;
+      card.appendChild(h);
+
+      if (!items.length) {
+        const empty = document.createElement('p');
+        empty.className = 'muted-small';
+        empty.textContent = 'None generated for this query.';
+        card.appendChild(empty);
+      } else {
+        const list = document.createElement(ordered ? 'ol' : 'ul');
+        list.className = ordered ? 'oscola-ol' : 'oscola-ul';
+        items.forEach((item) => {
+          const li = document.createElement('li');
+          appendOscolaFormattedText(li, item);
+          list.appendChild(li);
+        });
+        card.appendChild(list);
+      }
+      p.appendChild(card);
+    };
+
+    addBlock('1. Numbered OSCOLA Footnotes', result.oscolaFootnotes, true);
+    addBlock('2. Alphabetical Table of Cases', result.tableOfCases, false);
+    addBlock('3. Alphabetical Table of Legislation', result.tableOfLegislation, false);
+  }
+
+  function buildTablesClipboardText(result) {
+    return [
+      'NUMBERED OSCOLA FOOTNOTES',
+      ...result.oscolaFootnotes.map((f, i) => `${i + 1}. ${stripMarkdown(f)}`),
+      '',
+      'TABLE OF CASES',
+      ...result.tableOfCases.map(stripMarkdown),
+      '',
+      'TABLE OF LEGISLATION',
+      ...result.tableOfLegislation.map(stripMarkdown)
+    ].join('\n');
+  }
+
+  function downloadMarkdown(result) {
+    const md = [
+      '# English & Welsh Legal Research Pack',
+      '',
+      '> **Disclaimer:** AI-assisted legal research tool. Always verify citations, subsequent judicial treatment, and statutory currency against official law reports before relying on them in court or formal academic submissions.',
+      '',
+      `- **Query:** ${result.query}`,
+      `- **Mode:** ${result.config.researchMode}`,
+      `- **Jurisdiction:** ${result.config.jurisdictionScope}`,
+      `- **Model:** ${result.modelUsed}`,
+      '',
+      '## Executive Summary',
+      result.executiveSummary,
+      '',
+      ...result.analysisSections.flatMap((s) => [`### ${s.heading}`, s.body, '']),
+      '## Hierarchical Authorities',
+      ...result.cases.flatMap((c) => [
+        `### ${c.oscolaCitation}`,
+        `- **Tier:** ${c.tierLabel}`,
+        `- **Status:** [${c.authorityStatus}] — ${c.currencyExplanation}`,
+        `- **Material Facts:** ${c.materialFacts}`,
+        `- **Ratio Decidendi:** ${c.ratioDecidendi}`,
+        `- **Notable Obiter:** ${c.notableObiter}`,
+        ''
+      ]),
+      '## Applicable Legislation',
+      ...result.statutes.map((s) => `- **${s.oscolaCitation}** (${s.inForceStatus}) — ${s.relevantProvisions}`),
+      '',
+      '## Commentary & Law Reform',
+      ...result.commentary.map((c) => `- **${c.oscolaCitation}** — ${c.keyTakeaways}`),
+      '',
+      '## OSCOLA Footnotes',
+      ...result.oscolaFootnotes.map((f, i) => `${i + 1}. ${f}`),
+      '',
+      '## Table of Cases',
+      ...result.tableOfCases.map((c) => `- ${c}`),
+      '',
+      '## Table of Legislation',
+      ...result.tableOfLegislation.map((l) => `- ${l}`)
+    ].join('\n');
+
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'ew-legal-research-pack.md';
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('Downloaded ew-legal-research-pack.md.');
+  }
+
+  function activateTab(idx) {
+    document.querySelectorAll('.tab-btn').forEach((b, i) => b.classList.toggle('active', i === idx));
+    for (let i = 0; i < 5; i++) {
+      el(`tabPanel${i}`).classList.toggle('hidden', i !== idx);
+    }
+  }
+
+  async function renderRecentSearches() {
+    const container = el('recentSearchesList');
+    const items = await listCachedPacks();
+    container.innerHTML = '';
+    if (!items.length) {
+      container.innerHTML = '<p class="muted-small">No cached research packs yet.</p>';
+      return;
+    }
+    items.forEach((item) => {
+      const row = document.createElement('div');
+      row.className = 'recent-item';
+      const info = document.createElement('div');
+      const title = document.createElement('div');
+      title.className = 'recent-title';
+      title.textContent = item.headline;
+      const meta = document.createElement('div');
+      meta.className = 'recent-meta';
+      meta.textContent = `${item.caseCount} cases · ${item.statuteCount} statutes · 0 tokens`;
+      info.append(title, meta);
+      info.onclick = () => {
+        el('queryInput').value = item.query;
+        currentResult = { ...item.result, servedFromCache: true, cachedAt: item.createdAt };
+        renderResult(currentResult);
+        showToast('Restored cached research pack.');
+      };
+
+      const del = document.createElement('button');
+      del.className = 'link-btn';
+      del.type = 'button';
+      del.textContent = '✕';
+      del.ariaLabel = 'Delete cached search';
+      del.onclick = (e) => {
+        e.stopPropagation();
+        deleteCachedPack(item.cacheKey);
+      };
+
+      row.append(info, del);
+      container.appendChild(row);
+    });
+  }
+
+  // ---- Wire Events ----
+  document.addEventListener('DOMContentLoaded', () => {
+    loadWorkspacePrefs();
+    renderRecentSearches();
+
+    el('mobileControlsBtn').onclick = () => el('sidebarControls').classList.toggle('open');
+    document.querySelectorAll('input[name="researchMode"], input[name="jurisdictionScope"], #toggleBailiiTna, #toggleLegislation, #toggleCommentary, #deepAnalysisToggle')
+      .forEach((ctrl) => ctrl.addEventListener('change', saveWorkspacePrefs));
+
+    document.querySelectorAll('.chip-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.sample);
+        if (SAMPLE_SCENARIOS[idx]) el('queryInput').value = SAMPLE_SCENARIOS[idx];
+      });
+    });
+
+    el('researchBtn').onclick = () => runResearch(false);
+    el('clearQueryBtn').onclick = () => { el('queryInput').value = ''; };
+    el('cancelResearchBtn').onclick = () => {
+      if (activeAbortController) activeAbortController.abort();
+      el('pipelineStatusCard').classList.add('hidden');
+      el('researchBtn').disabled = false;
+    };
+
+    el('issueSpotterToggle').onclick = () => {
+      const body = el('issueSpotterBody');
+      const isHidden = body.classList.toggle('hidden');
+      el('issueSpotterToggle').setAttribute('aria-expanded', String(!isHidden));
+      el('issueSpotterChevron').textContent = isHidden ? '▼' : '▲';
+    };
+
+    document.querySelectorAll('.tab-btn').forEach((btn) => {
+      btn.addEventListener('click', () => activateTab(Number(btn.dataset.tab)));
+    });
+
+    const openModal = () => {
+      el('byokApiKeyInput').value = getByokKey();
+      el('corsProxyInput').value = getCorsProxy();
+      el('settingsModalBackdrop').classList.remove('hidden');
+    };
+    el('openSettingsBtn').onclick = openModal;
+    el('openSettingsFromErrorBtn').onclick = openModal;
+    el('closeSettingsBtn').onclick = () => el('settingsModalBackdrop').classList.add('hidden');
+    el('cancelSettingsBtn').onclick = () => el('settingsModalBackdrop').classList.add('hidden');
+    el('saveSettingsBtn').onclick = () => {
+      localStorage.setItem(STORAGE_KEY_API, el('byokApiKeyInput').value.trim());
+      localStorage.setItem(STORAGE_KEY_PROXY, el('corsProxyInput').value.trim());
+      updateStatusPill();
+      el('settingsModalBackdrop').classList.add('hidden');
+      showToast('BYOK settings saved locally.');
+    };
+
+    el('clearCacheBtn').onclick = () => {
+      clearAllCachedPacks();
+      showToast('Cleared offline IndexedDB cache.');
+    };
+  });
+})();
