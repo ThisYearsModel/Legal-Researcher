@@ -592,6 +592,22 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
 
       const synthesisPrompt = buildSynthesisPrompt(query, config, framing, sweeps);
       let synthRes;
+      let groundingFallbackNote = '';
+      const invokeFlashWithoutSearch = async (reasonMsg) => {
+        groundingFallbackNote = `Note: Google Search Grounding was skipped because the active API key returned a quota/plan restriction (${reasonMsg}). Authorities were synthesised from live TNA / legislation.gov.uk feeds and model knowledge; verify neutral citations and URLs independently.`;
+        const fallbackRes = await callGemini({
+          apiKey,
+          modelName: FLASH_MODEL,
+          prompt: synthesisPrompt,
+          schema: RESEARCH_PACK_SCHEMA,
+          maxOutputTokens: 8192,
+          enableSearch: false,
+          signal
+        });
+        fallbackRes.modelUsed = `${fallbackRes.modelUsed} (No Grounding)`;
+        return fallbackRes;
+      };
+
       try {
         synthRes = await callGemini({
           apiKey,
@@ -604,15 +620,25 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         });
       } catch (err) {
         if (targetModel !== FLASH_MODEL && (err.httpCode === 400 || err.httpCode === 403 || err.httpCode === 404 || err.httpCode === 429 || err.httpCode === 503 || err.httpCode === 504)) {
-          synthRes = await callGemini({
-            apiKey,
-            modelName: FLASH_MODEL,
-            prompt: synthesisPrompt,
-            schema: RESEARCH_PACK_SCHEMA,
-            maxOutputTokens: 8192,
-            enableSearch: true,
-            signal
-          });
+          try {
+            synthRes = await callGemini({
+              apiKey,
+              modelName: FLASH_MODEL,
+              prompt: synthesisPrompt,
+              schema: RESEARCH_PACK_SCHEMA,
+              maxOutputTokens: 8192,
+              enableSearch: true,
+              signal
+            });
+          } catch (flashErr) {
+            if (flashErr.httpCode === 400 || flashErr.httpCode === 403 || flashErr.httpCode === 429) {
+              synthRes = await invokeFlashWithoutSearch(flashErr.message);
+            } else {
+              throw flashErr;
+            }
+          }
+        } else if (err.httpCode === 400 || err.httpCode === 403 || err.httpCode === 429) {
+          synthRes = await invokeFlashWithoutSearch(err.message);
         } else {
           throw err;
         }
@@ -638,6 +664,10 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         }
       }
 
+      const combinedNotes = [raw.proceduralAndLimitationNotes || '', groundingFallbackNote]
+        .filter((s) => Boolean(s && s.trim()))
+        .join('\n\n');
+
       const result = {
         query,
         config,
@@ -645,7 +675,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         executiveSummary: raw.executiveSummary || '',
         analysisFrameworkLabel: raw.analysisFrameworkLabel || config.researchMode,
         analysisSections: raw.analysisSections || [],
-        proceduralAndLimitationNotes: raw.proceduralAndLimitationNotes || '',
+        proceduralAndLimitationNotes: combinedNotes,
         cases,
         statutes,
         commentary,

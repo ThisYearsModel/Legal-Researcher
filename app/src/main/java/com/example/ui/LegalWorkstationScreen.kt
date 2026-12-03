@@ -298,6 +298,7 @@ fun LegalWorkstationScreen(
                             ActiveConfigSummaryBar(
                                 config = config,
                                 byok = byokSettings,
+                                firebaseAvailable = viewModel.isFirebaseAvailable,
                                 showConfigureAction = showDrawerButton,
                                 onOpenControls = {
                                     coroutineScope.launch { drawerState.open() }
@@ -337,7 +338,8 @@ fun LegalWorkstationScreen(
                                     }
                                     ErrorBannerCard(
                                         message = state.message,
-                                        onRetry = { viewModel.submitResearch(forceRefresh = true) }
+                                        onRetry = { viewModel.submitResearch(forceRefresh = true) },
+                                        onOpenSettings = { showSettingsModal = true }
                                     )
                                 }
 
@@ -431,6 +433,7 @@ fun LegalWorkstationScreen(
 private fun ActiveConfigSummaryBar(
     config: WorkspaceConfig,
     byok: ByokSettings,
+    firebaseAvailable: Boolean,
     showConfigureAction: Boolean,
     onOpenControls: () -> Unit
 ) {
@@ -455,9 +458,15 @@ private fun ActiveConfigSummaryBar(
                 StatusPill(
                     label = if (config.deepAnalysisPro) "Pro Deep Analysis" else "Flash (Free/Fast)"
                 )
-                StatusPill(
-                    label = if (byok.isByokActive) "BYOK Key Active" else "Built-in Gemini"
-                )
+                val engineLabel = when {
+                    byok.isByokActive -> {
+                        val suffix = byok.apiKey.takeLast(4)
+                        if (suffix.isNotEmpty()) "BYOK ·••$suffix" else "BYOK Key Active"
+                    }
+                    firebaseAvailable -> "Built-in Gemini"
+                    else -> "API Key Needed (Tap ⚙)"
+                }
+                StatusPill(label = engineLabel)
             }
             if (showConfigureAction) {
                 OutlinedButton(
@@ -655,7 +664,8 @@ private fun PipelineOverviewRow(label: String, detail: String) {
 @Composable
 private fun ErrorBannerCard(
     message: String,
-    onRetry: () -> Unit
+    onRetry: () -> Unit,
+    onOpenSettings: () -> Unit
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -677,11 +687,19 @@ private fun ErrorBannerCard(
                 style = MaterialTheme.typography.bodyMedium,
                 color = CautionCitatorFg
             )
-            OutlinedButton(
-                onClick = onRetry,
-                modifier = Modifier.heightIn(min = 48.dp)
-            ) {
-                Text("Retry Research")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onRetry,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Retry Research")
+                }
+                OutlinedButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("BYOK Settings (⚙)")
+                }
             }
         }
     }

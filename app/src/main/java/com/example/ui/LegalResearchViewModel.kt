@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.LegalResearchRepository
+import com.example.ai.isFirebaseConfigured
 import com.example.data.LegalResearchDatabase
 import com.example.data.ResearchCacheRepository
 import com.example.data.WorkspacePreferencesRepository
@@ -23,6 +24,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -40,6 +42,7 @@ class LegalResearchViewModel(application: Application) : AndroidViewModel(applic
         LegalResearchDatabase.getInstance(application.applicationContext).researchCacheDao()
     )
     private val researchRepo = LegalResearchRepository()
+    val isFirebaseAvailable: Boolean = isFirebaseConfigured(application.applicationContext)
 
     val workspaceConfig: StateFlow<WorkspaceConfig> = prefsRepo.workspaceConfig.stateIn(
         scope = viewModelScope,
@@ -160,18 +163,19 @@ class LegalResearchViewModel(application: Application) : AndroidViewModel(applic
             return
         }
 
-        val config = workspaceConfig.value
-        if (!config.sourceToggles.anyEnabled) {
-            _uiState.value = ResearchUiState.Error(
-                message = "Enable at least one research source (BAILII & TNA, Legislation.gov.uk, or Open-Access Commentary)."
-            )
-            return
-        }
-
-        val byok = byokSettings.value
-
         activeResearchJob?.cancel()
         activeResearchJob = viewModelScope.launch {
+            val config = runCatching { prefsRepo.workspaceConfig.first() }
+                .getOrDefault(workspaceConfig.value)
+            if (!config.sourceToggles.anyEnabled) {
+                _uiState.value = ResearchUiState.Error(
+                    message = "Enable at least one research source (BAILII & TNA, Legislation.gov.uk, or Open-Access Commentary)."
+                )
+                return@launch
+            }
+            val byok = runCatching { prefsRepo.byokSettings.first() }
+                .getOrDefault(byokSettings.value)
+
             var currentFraming = (_uiState.value as? ResearchUiState.Running)?.partialFraming
             try {
                 // Zero-token Room offline cache check
@@ -189,7 +193,12 @@ class LegalResearchViewModel(application: Application) : AndroidViewModel(applic
                     stage = PipelineStage.STAGE_A_ISSUE_SPOTTER,
                     partialFraming = null
                 )
-                val framing = researchRepo.runIssueSpotter(query, config, byok)
+                val framing = researchRepo.runIssueSpotter(
+                    query = query,
+                    config = config,
+                    byok = byok,
+                    firebaseAvailable = isFirebaseAvailable
+                )
                 currentFraming = framing
 
                 // Step 2: Parallel Federated Sweeps 1 & 2 (TNA Atom + legislation.gov.uk Atom)
@@ -209,7 +218,8 @@ class LegalResearchViewModel(application: Application) : AndroidViewModel(applic
                     config = config,
                     byok = byok,
                     framing = framing,
-                    sweepsBundle = sweepsBundle
+                    sweepsBundle = sweepsBundle,
+                    firebaseAvailable = isFirebaseAvailable
                 )
 
                 // Persist completed research pack in local Room cache for zero-token offline reuse

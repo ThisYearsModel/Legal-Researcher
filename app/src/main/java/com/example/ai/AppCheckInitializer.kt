@@ -16,10 +16,18 @@ private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
+fun isFirebaseConfigured(context: Context): Boolean = runCatching {
+    if (FirebaseApp.getApps(context).isEmpty()) {
+        FirebaseApp.initializeApp(context)
+    }
+    FirebaseApp.getApps(context).isNotEmpty()
+}.getOrDefault(false)
+
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
-        if (FirebaseApp.getApps(context).isEmpty()) {
-            FirebaseApp.initializeApp(context)
+        if (!isFirebaseConfigured(context)) {
+            Log.w(TAG, "Default FirebaseApp is not configured in this build; BYOK API key mode required.")
+            return
         }
 
         if (BuildConfig.DEBUG) {
