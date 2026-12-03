@@ -19,6 +19,20 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  package-desktop:
+    name: Package Desktop Web Zip
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Upload desktop-web artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ew-legal-desktop-web
+          path: desktop-web
+          if-no-files-found: error
+
   deploy:
     environment:
       name: github-pages
