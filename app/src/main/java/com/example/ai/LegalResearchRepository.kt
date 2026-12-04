@@ -72,6 +72,15 @@ class LegalResearchRepository {
     private val openAiClient = OpenAiCompatibleRestClient()
     private val groundingBlockedKeys = mutableSetOf<String>()
     private val proBlockedKeys = mutableSetOf<String>()
+    private val routeCooldowns = mutableMapOf<String, Long>()
+
+    fun clearRouteCooldowns() {
+        synchronized(routeCooldowns) {
+            routeCooldowns.clear()
+        }
+        groundingBlockedKeys.clear()
+        proBlockedKeys.clear()
+    }
 
     fun extractLocalSearchHints(query: String): IssueFraming =
         atomClient.extractLocalSearchHints(query)
@@ -275,24 +284,22 @@ class LegalResearchRepository {
         sweepsBundle: FederatedAtomSearchClient.FederatedSweepBundle,
         firebaseAvailable: Boolean = true
     ): LegalResearchResult {
-        val prompt = if (byok.isOpenAiCompatibleActive) {
-            LegalSystemInstructions.buildCompactSingleCallPrompt(
-                query = query,
-                config = config,
-                tnaFeedEntries = sweepsBundle.tnaEntries,
-                legislationFeedEntries = sweepsBundle.legislationEntries
-            )
-        } else {
-            LegalSystemInstructions.buildSingleCallResearchPrompt(
-                query = query,
-                config = config,
-                localHints = localHints,
-                tnaFeedEntries = sweepsBundle.tnaEntries,
-                legislationFeedEntries = sweepsBundle.legislationEntries
-            )
-        }
+        val fullPrompt = LegalSystemInstructions.buildSingleCallResearchPrompt(
+            query = query,
+            config = config,
+            localHints = localHints,
+            tnaFeedEntries = sweepsBundle.tnaEntries,
+            legislationFeedEntries = sweepsBundle.legislationEntries
+        )
+        val compactPrompt = LegalSystemInstructions.buildCompactSingleCallPrompt(
+            query = query,
+            config = config,
+            tnaFeedEntries = sweepsBundle.tnaEntries,
+            legislationFeedEntries = sweepsBundle.legislationEntries
+        )
         return executeResearchPrompt(
-            prompt = prompt,
+            fullPrompt = fullPrompt,
+            compactPrompt = compactPrompt,
             query = query,
             config = config,
             byok = byok,
@@ -310,15 +317,22 @@ class LegalResearchRepository {
         sweepsBundle: FederatedAtomSearchClient.FederatedSweepBundle,
         firebaseAvailable: Boolean = true
     ): LegalResearchResult {
-        val prompt = LegalSystemInstructions.buildSweep3AndSynthesisPrompt(
+        val fullPrompt = LegalSystemInstructions.buildSweep3AndSynthesisPrompt(
             query = query,
             config = config,
             framing = framing,
             tnaFeedEntries = sweepsBundle.tnaEntries,
             legislationFeedEntries = sweepsBundle.legislationEntries
         )
+        val compactPrompt = LegalSystemInstructions.buildCompactSingleCallPrompt(
+            query = query,
+            config = config,
+            tnaFeedEntries = sweepsBundle.tnaEntries,
+            legislationFeedEntries = sweepsBundle.legislationEntries
+        )
         return executeResearchPrompt(
-            prompt = prompt,
+            fullPrompt = fullPrompt,
+            compactPrompt = compactPrompt,
             query = query,
             config = config,
             byok = byok,
@@ -328,8 +342,37 @@ class LegalResearchRepository {
         )
     }
 
+    internal fun orderActiveFailoverCandidates(
+        chain: List<com.example.model.FailoverRouteCandidate>,
+        nowMillis: Long = System.currentTimeMillis()
+    ): List<com.example.model.FailoverRouteCandidate> {
+        val ready = synchronized(routeCooldowns) {
+            chain.filter { (routeCooldowns[it.id] ?: 0L) <= nowMillis }
+        }
+        return ready.ifEmpty { chain }
+    }
+
+    private fun markRouteCooldown(routeId: String, message: String, nowMillis: Long = System.currentTimeMillis()) {
+        val lower = message.lowercase()
+        val durationMs = if ("401" in lower || "invalid api key" in lower || "402" in lower || "insufficient credits" in lower) {
+            300_000L
+        } else {
+            60_000L
+        }
+        synchronized(routeCooldowns) {
+            routeCooldowns[routeId] = nowMillis + durationMs
+        }
+    }
+
+    private fun shortenFailoverReason(raw: String?): String {
+        val cleaned = raw.orEmpty().replace(Regex("\\s+"), " ").trim()
+        if (cleaned.isEmpty()) return "request failed"
+        return if (cleaned.length > 90) cleaned.take(90) + "…" else cleaned
+    }
+
     private suspend fun executeResearchPrompt(
-        prompt: String,
+        fullPrompt: String,
+        compactPrompt: String,
         query: String,
         config: WorkspaceConfig,
         byok: ByokSettings,
@@ -337,50 +380,115 @@ class LegalResearchRepository {
         sweepsBundle: FederatedAtomSearchClient.FederatedSweepBundle,
         firebaseAvailable: Boolean
     ): LegalResearchResult {
-        val inferenceResult = when {
-            byok.isOpenAiCompatibleActive -> {
-                val res = withTimeout(150_000L) {
-                    openAiClient.generateStructuredJson(
-                        baseUrl = byok.openAiBaseUrl,
-                        modelName = byok.openAiModel,
-                        apiKey = byok.openAiApiKey,
-                        systemInstruction = LegalSystemInstructions.COMPACT_SYSTEM_INSTRUCTION.trim(),
-                        prompt = prompt
-                    )
+        val failoverChain = byok.buildEfficiencyFailoverChain()
+        var parsedJson: JSONObject? = null
+        lateinit var inferenceResult: GroundedInferenceResult
+        val failoverFailures = mutableListOf<String>()
+
+        if (failoverChain.isNotEmpty()) {
+            val candidates = orderActiveFailoverCandidates(failoverChain)
+            for (candidate in candidates) {
+                try {
+                    val attempt = if (candidate.isGemini) {
+                        runByokWithRouting(
+                            apiKey = candidate.apiKey,
+                            deepAnalysisPro = config.deepAnalysisPro,
+                            prompt = fullPrompt
+                        )
+                    } else {
+                        val res = withTimeout(120_000L) {
+                            openAiClient.generateStructuredJson(
+                                baseUrl = candidate.baseUrl,
+                                modelName = candidate.modelName,
+                                apiKey = candidate.apiKey,
+                                systemInstruction = LegalSystemInstructions.COMPACT_SYSTEM_INSTRUCTION.trim(),
+                                prompt = compactPrompt
+                            )
+                        }
+                        GroundedInferenceResult(
+                            jsonText = res.jsonText,
+                            webSearchQueries = emptyList(),
+                            groundingSources = emptyList(),
+                            modelUsed = res.modelUsed
+                        )
+                    }
+                    val obj = runCatching {
+                        JSONTokener(attempt.jsonText).nextValue() as? JSONObject
+                    }.getOrNull() ?: throw IllegalStateException("${candidate.label} returned non-object JSON.")
+
+                    parsedJson = obj
+                    inferenceResult = if (failoverFailures.isNotEmpty()) {
+                        val note = "Auto-failover switched seamlessly to ${candidate.label} after: ${failoverFailures.joinToString("; ")}."
+                        val combinedNote = listOfNotNull(attempt.groundingFallbackNote, note).joinToString("\n\n")
+                        attempt.copy(
+                            modelUsed = "${attempt.modelUsed} (Auto-Failover)",
+                            groundingFallbackNote = combinedNote
+                        )
+                    } else {
+                        attempt
+                    }
+                    synchronized(routeCooldowns) {
+                        routeCooldowns.remove(candidate.id)
+                    }
+                    break
+                } catch (e: TimeoutCancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    val reason = "timed out"
+                    Log.w(TAG, "Route ${candidate.label} timed out; trying next provider", e)
+                    markRouteCooldown(candidate.id, reason)
+                    failoverFailures += "${candidate.label}: $reason"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val reason = shortenFailoverReason(e.message)
+                    Log.w(TAG, "Route ${candidate.label} failed ($reason); trying next provider", e)
+                    markRouteCooldown(candidate.id, reason)
+                    failoverFailures += "${candidate.label}: $reason"
                 }
-                GroundedInferenceResult(
-                    jsonText = res.jsonText,
-                    webSearchQueries = emptyList(),
-                    groundingSources = emptyList(),
-                    modelUsed = res.modelUsed
-                )
-            }
-            byok.isByokActive -> {
-                runByokWithRouting(
-                    apiKey = byok.apiKey,
-                    deepAnalysisPro = config.deepAnalysisPro,
-                    prompt = prompt
-                )
-            }
-            else -> {
-                if (!firebaseAvailable) {
-                    throw IllegalStateException(
-                        "Built-in Firebase AI is not configured in this APK build. Tap Settings (⚙) to enter a Google AI Studio key or switch to Local AI (Ollama on Phone)."
-                    )
-                }
-                runFirebaseWithRouting(
-                    deepAnalysisPro = config.deepAnalysisPro,
-                    prompt = prompt
-                )
             }
         }
 
-        if (inferenceResult.jsonText.isBlank()) {
-            throw IllegalStateException("Legal research generation returned an empty response.")
+        if (parsedJson == null) {
+            if (firebaseAvailable && (failoverChain.isEmpty() || byok.autoFailoverEnabled)) {
+                try {
+                    val fbAttempt = runFirebaseWithRouting(
+                        deepAnalysisPro = config.deepAnalysisPro,
+                        prompt = fullPrompt
+                    )
+                    val obj = runCatching {
+                        JSONTokener(fbAttempt.jsonText).nextValue() as? JSONObject
+                    }.getOrNull() ?: throw IllegalStateException("Built-in Gemini returned an invalid JSON payload.")
+                    parsedJson = obj
+                    inferenceResult = if (failoverFailures.isNotEmpty()) {
+                        fbAttempt.copy(
+                            modelUsed = "${fbAttempt.modelUsed} (Auto-Failover)",
+                            groundingFallbackNote = "Auto-failover fell back to Built-in Firebase Gemini after: ${failoverFailures.joinToString("; ")}."
+                        )
+                    } else {
+                        fbAttempt
+                    }
+                } catch (fbErr: CancellationException) {
+                    if (fbErr is TimeoutCancellationException) {
+                        failoverFailures += "Built-in Gemini: timed out"
+                    } else {
+                        throw fbErr
+                    }
+                } catch (fbErr: Exception) {
+                    failoverFailures += "Built-in Gemini: ${shortenFailoverReason(fbErr.message)}"
+                }
+            }
         }
 
-        val json = runCatching { JSONTokener(inferenceResult.jsonText).nextValue() as? JSONObject }.getOrNull()
-            ?: throw IllegalStateException("Legal research generation returned an invalid JSON payload instead of a structured object.")
+        val json = parsedJson ?: run {
+            if (failoverFailures.isNotEmpty()) {
+                throw IllegalStateException(
+                    "All configured AI engines reached limits or failed:\n• ${failoverFailures.joinToString("\n• ")}"
+                )
+            }
+            throw IllegalStateException(
+                "No AI API key configured. Tap Settings (⚙) to add API keys in the Multi-Key Failover Vault or configure Ollama."
+            )
+        }
         val framingObj = json.optJSONObject("framing")
         val framing = if (framingObj != null) {
             IssueFraming(

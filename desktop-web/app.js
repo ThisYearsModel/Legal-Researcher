@@ -10,6 +10,8 @@
   const STORAGE_KEY_OAI_KEY = 'ew_legal_oai_api_key';
   const STORAGE_KEY_SKILLS = 'ew_legal_imported_skills';
   const STORAGE_KEY_ACTIVE_SKILL = 'ew_legal_active_skill_id';
+  const STORAGE_KEY_AUTO_FAILOVER = 'ew_legal_auto_failover';
+  const STORAGE_KEY_VAULT = 'ew_legal_key_vault';
   const DB_NAME = 'ew_legal_research_db';
   const DB_STORE = 'research_packs';
   const FLASH_MODEL = 'gemini-3.5-flash-lite';
@@ -17,6 +19,7 @@
   let sessionGroundingBlocked = false;
   let sessionProBlocked = false;
   let cachedGithubCatalog = [];
+  const routeCooldowns = new Map();
 
   const LEGAL_PLAYBOOKS = {
     GENERAL_RESEARCH: {
@@ -477,15 +480,105 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     return (localStorage.getItem(STORAGE_KEY_PROXY) || '').trim();
   }
 
+  function isAutoFailoverEnabled() {
+    const raw = localStorage.getItem(STORAGE_KEY_AUTO_FAILOVER);
+    return raw === null ? true : raw === 'true';
+  }
+
+  function getKeyVault() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY_VAULT) || '{}');
+      return {
+        mistral: String(parsed.mistral || '').trim(),
+        openrouter: String(parsed.openrouter || '').trim(),
+        cerebras: String(parsed.cerebras || '').trim(),
+        groq: String(parsed.groq || '').trim(),
+        github: String(parsed.github || '').trim(),
+        openai: String(parsed.openai || '').trim(),
+        anthropic: String(parsed.anthropic || '').trim()
+      };
+    } catch {
+      return { mistral: '', openrouter: '', cerebras: '', groq: '', github: '', openai: '', anthropic: '' };
+    }
+  }
+
+  function buildEfficiencyFailoverChain(overrideState = null) {
+    const provider = overrideState ? overrideState.provider : getProvider();
+    const geminiKey = (overrideState ? overrideState.geminiKey : getByokKey()).trim();
+    const oai = overrideState ? overrideState.oai : getOpenAiConfig();
+    const vault = overrideState ? overrideState.vault : getKeyVault();
+    const autoFailover = overrideState ? overrideState.autoFailover : isAutoFailoverEnabled();
+
+    const list = [];
+    const addCandidate = (candidate, requireKey = true) => {
+      if (requireKey && !String(candidate.apiKey || '').trim()) return;
+      const normBase = String(candidate.baseUrl || '').trim().replace(/\/+$/, '').toLowerCase();
+      const dup = list.some((ex) =>
+        ex.isGemini === candidate.isGemini &&
+        String(ex.baseUrl || '').trim().replace(/\/+$/, '').toLowerCase() === normBase &&
+        String(ex.apiKey || '').trim() === String(candidate.apiKey || '').trim()
+      );
+      if (!dup) list.push(candidate);
+    };
+
+    if (provider === 'openai_compat' && oai.baseUrl && oai.model) {
+      addCandidate({
+        id: 'custom_primary',
+        label: `Primary (${oai.model})`,
+        isGemini: false,
+        baseUrl: oai.baseUrl,
+        modelName: oai.model,
+        apiKey: oai.apiKey
+      }, false);
+    }
+
+    if (!autoFailover && list.length > 0) return list;
+
+    addCandidate({ id: 'gemini', label: 'Google Gemini', isGemini: true, apiKey: geminiKey });
+    addCandidate({ id: 'mistral', label: 'Mistral AI', isGemini: false, baseUrl: 'https://api.mistral.ai/v1', modelName: 'mistral-small-latest', apiKey: vault.mistral });
+    addCandidate({ id: 'openrouter', label: 'OpenRouter Free', isGemini: false, baseUrl: 'https://openrouter.ai/api/v1', modelName: 'openrouter/free', apiKey: vault.openrouter });
+    addCandidate({ id: 'cerebras', label: 'Cerebras', isGemini: false, baseUrl: 'https://api.cerebras.ai/v1', modelName: 'llama-3.3-70b', apiKey: vault.cerebras });
+    addCandidate({ id: 'groq', label: 'Groq Cloud', isGemini: false, baseUrl: 'https://api.groq.com/openai/v1', modelName: 'openai/gpt-oss-120b', apiKey: vault.groq });
+    addCandidate({ id: 'github_models', label: 'GitHub Models', isGemini: false, baseUrl: 'https://models.inference.ai.azure.com', modelName: 'gpt-4.1-mini', apiKey: vault.github });
+    addCandidate({ id: 'openai_paid', label: 'OpenAI (ChatGPT)', isGemini: false, baseUrl: 'https://api.openai.com/v1', modelName: 'gpt-4.1-mini', apiKey: vault.openai });
+    addCandidate({ id: 'anthropic_paid', label: 'Anthropic Claude', isGemini: false, baseUrl: 'https://api.anthropic.com/v1', modelName: 'claude-sonnet-5-5', apiKey: vault.anthropic });
+
+    if (provider !== 'openai_compat' && oai.apiKey && oai.baseUrl && oai.model) {
+      addCandidate({
+        id: 'custom_fallback',
+        label: `Custom (${oai.model})`,
+        isGemini: false,
+        baseUrl: oai.baseUrl,
+        modelName: oai.model,
+        apiKey: oai.apiKey
+      }, true);
+    }
+
+    return autoFailover ? list : list.slice(0, 1);
+  }
+
   function updateStatusPill() {
     const provider = getProvider();
     const pro = el('deepAnalysisToggle').checked;
     const cfg = getConfig();
+    const chain = buildEfficiencyFailoverChain();
+    const autoFailover = isAutoFailoverEnabled();
     const lensSuffix = cfg.activeLensLabel && cfg.activeLensLabel !== 'General Research' ? ` · ${cfg.activeLensLabel}` : '';
+
+    if (autoFailover && chain.length > 1) {
+      el('engineStatusPill').textContent = `Auto-Failover (${chain.length} keys · ${chain[0].label})${lensSuffix}`;
+      el('modelRoutingSub').textContent = `Efficiency chain: ${chain.map((c) => c.label).slice(0, 3).join(' → ')}${chain.length > 3 ? '…' : ''}`;
+      return;
+    }
     if (provider === 'openai_compat') {
       const oai = getOpenAiConfig();
       el('engineStatusPill').textContent = `Local / OpenAI · ${oai.model || 'No Model'}${lensSuffix}`;
       el('modelRoutingSub').textContent = `OpenAI-compatible (${oai.model || 'custom'}) active`;
+      return;
+    }
+    if (chain.length === 1 && !chain[0].isGemini) {
+      el('engineStatusPill').textContent = `${chain[0].label} · ${chain[0].modelName}${lensSuffix}`;
+      el('modelRoutingSub').textContent = `Vault key active (${chain[0].label})`;
       return;
     }
     const keySet = Boolean(getByokKey());
@@ -831,13 +924,28 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       }
     }
 
-    const tag = isAnthropic ? 'Claude' : (isOpenRouter ? 'OpenRouter' : 'OpenAI-Compat');
+    const lowerBase = baseUrl.toLowerCase();
+    const tag = isAnthropic ? 'Claude' : (
+      isOpenRouter ? 'OpenRouter' : (
+        lowerBase.includes('mistral.ai') ? 'Mistral' : (
+          lowerBase.includes('groq.com') ? 'Groq' : (
+            lowerBase.includes('cerebras.ai') ? 'Cerebras' : (
+              lowerBase.includes('models.inference.ai.azure.com') ? 'GitHub Models' : (
+                lowerBase.includes('api.openai.com') ? 'OpenAI' : (
+                  (lowerBase.includes('localhost') || lowerBase.includes('127.0.0.1')) ? 'Local AI' : 'OpenAI-Compat'
+                )
+              )
+            )
+          )
+        )
+      )
+    );
     const displayModel = extracted.routedModel || activeModel;
     return {
       parsed: extracted.parsed,
       webSearchQueries: [],
       groundingSources: [],
-      modelUsed: activeModel === modelName && !extracted.routedModel ? `${displayModel} (${tag})` : `${displayModel} (${tag})`
+      modelUsed: `${tag} · ${displayModel}`
     };
   }
 
@@ -918,15 +1026,9 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       }
     }
 
-    const provider = getProvider();
-    const apiKey = getByokKey();
-    const oaiConfig = getOpenAiConfig();
-    if (provider === 'gemini' && !apiKey) {
-      showError('No Google AI Studio API key set. Click "BYOK Settings" to paste your key or switch to Local AI (Ollama — Unlimited).');
-      return;
-    }
-    if (provider === 'openai_compat' && (!oaiConfig.baseUrl || !oaiConfig.model)) {
-      showError('Configure your Local AI / OpenAI-Compatible Base URL and Model ID in Settings.');
+    const failoverChain = buildEfficiencyFailoverChain();
+    if (failoverChain.length === 0) {
+      showError('No API key configured. Click "BYOK Settings" to add keys in the Multi-Key Failover Vault or switch to Local AI (Ollama — Unlimited).');
       return;
     }
 
@@ -946,35 +1048,28 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       const localHints = extractLocalSearchHints(query);
       const sweeps = await runSweeps1And2(localHints, config, signal);
 
-      // Step 2 (Single Combined AI Call): Fact-Pattern Issue Spotter + Sweep 3 + Synthesis
-      let synthRes;
-      let groundingFallbackNote = '';
+      // Step 2 (Single Combined AI Call with Efficiency Auto-Failover)
+      const combinedPrompt = buildSynthesisPrompt(query, config, localHints, sweeps);
+      const compactPrompt = buildCompactSynthesisPrompt(query, config, sweeps);
 
-      if (provider === 'openai_compat') {
-        const compactPrompt = buildCompactSynthesisPrompt(query, config, sweeps);
-        setPipelineStage('Step 2: Single-Call Analysis & Authority Synthesis', `Running ${oaiConfig.model} via ${oaiConfig.baseUrl}…`);
-        synthRes = await callOpenAiCompatible({
-          baseUrl: oaiConfig.baseUrl,
-          modelName: oaiConfig.model,
-          apiKey: oaiConfig.apiKey,
-          prompt: compactPrompt,
-          signal
-        });
-      } else {
-        const combinedPrompt = buildSynthesisPrompt(query, config, localHints, sweeps);
+      const now = Date.now();
+      const readyCandidates = failoverChain.filter((c) => (routeCooldowns.get(c.id) || 0) <= now);
+      const candidates = readyCandidates.length > 0 ? readyCandidates : failoverChain;
+
+      let synthRes = null;
+      let groundingFallbackNote = '';
+      const failoverFailures = [];
+
+      const runGeminiCandidate = async (geminiKey) => {
         const usePro = config.deepAnalysisPro && !sessionProBlocked;
         const targetModel = usePro ? PRO_MODEL : FLASH_MODEL;
         const attemptSearch = !sessionGroundingBlocked;
-        setPipelineStage(
-          'Step 2: Single-Call Issue Spotter + Synthesis (Quota-Saver)',
-          `Running 1 combined Gemini call (${targetModel}${attemptSearch ? ' + Search Grounding' : ' without grounding'})…`
-        );
 
         const invokeFlashWithoutSearch = async (reasonMsg) => {
           sessionGroundingBlocked = true;
           groundingFallbackNote = `Note: Google Search Grounding was skipped (${reasonMsg}). Authorities were synthesised in 1-Call Quota-Saver mode from live TNA / legislation.gov.uk feeds and model knowledge; verify neutral citations independently.`;
           const fallbackRes = await callGemini({
-            apiKey,
+            apiKey: geminiKey,
             modelName: FLASH_MODEL,
             prompt: combinedPrompt,
             schema: RESEARCH_PACK_SCHEMA,
@@ -987,8 +1082,8 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         };
 
         try {
-          synthRes = await callGemini({
-            apiKey,
+          return await callGemini({
+            apiKey: geminiKey,
             modelName: targetModel,
             prompt: combinedPrompt,
             schema: RESEARCH_PACK_SCHEMA,
@@ -997,12 +1092,13 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
             signal
           });
         } catch (err) {
-          if (usePro && (err.httpCode === 400 || err.httpCode === 403 || err.httpCode === 404 || err.httpCode === 429 || err.httpCode === 503 || err.httpCode === 504)) {
+          if (err.name === 'AbortError') throw err;
+          if (usePro && [400, 403, 404, 429, 503, 504].includes(err.httpCode)) {
             sessionProBlocked = true;
             if (!sessionGroundingBlocked) {
               try {
-                synthRes = await callGemini({
-                  apiKey,
+                return await callGemini({
+                  apiKey: geminiKey,
                   modelName: FLASH_MODEL,
                   prompt: combinedPrompt,
                   schema: RESEARCH_PACK_SCHEMA,
@@ -1011,21 +1107,68 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
                   signal
                 });
               } catch (flashErr) {
-                if (flashErr.httpCode === 400 || flashErr.httpCode === 403 || flashErr.httpCode === 429) {
-                  synthRes = await invokeFlashWithoutSearch(flashErr.message);
-                } else {
-                  throw flashErr;
+                if (flashErr.httpCode === 400 || flashErr.httpCode === 403) {
+                  return invokeFlashWithoutSearch(flashErr.message);
                 }
+                throw flashErr;
               }
-            } else {
-              synthRes = await invokeFlashWithoutSearch(err.message);
             }
-          } else if (attemptSearch && (err.httpCode === 400 || err.httpCode === 403 || err.httpCode === 429)) {
-            synthRes = await invokeFlashWithoutSearch(err.message);
-          } else {
-            throw err;
+            return invokeFlashWithoutSearch(err.message);
           }
+          if (attemptSearch && (err.httpCode === 400 || err.httpCode === 403)) {
+            return invokeFlashWithoutSearch(err.message);
+          }
+          throw err;
         }
+      };
+
+      for (const candidate of candidates) {
+        if (signal.aborted) {
+          const abortErr = new Error('Aborted');
+          abortErr.name = 'AbortError';
+          throw abortErr;
+        }
+        const hopPrefix = failoverFailures.length > 0 ? 'Auto-Failover: Trying ' : 'Step 2: Running ';
+        setPipelineStage(
+          `${hopPrefix}${candidate.label}${candidate.modelName ? ` (${candidate.modelName})` : ''}`,
+          failoverFailures.length > 0
+            ? `Previous engine reached limit (${failoverFailures[failoverFailures.length - 1]}); switching seamlessly…`
+            : `Single-call authority synthesis & OSCOLA formatting…`
+        );
+
+        try {
+          if (candidate.isGemini) {
+            synthRes = await runGeminiCandidate(candidate.apiKey);
+          } else {
+            synthRes = await callOpenAiCompatible({
+              baseUrl: candidate.baseUrl,
+              modelName: candidate.modelName,
+              apiKey: candidate.apiKey,
+              prompt: compactPrompt,
+              signal
+            });
+          }
+          if (!synthRes || !synthRes.parsed || typeof synthRes.parsed !== 'object') {
+            throw new Error(`${candidate.label} returned an invalid response object.`);
+          }
+          routeCooldowns.delete(candidate.id);
+          if (failoverFailures.length > 0) {
+            synthRes.modelUsed = `${synthRes.modelUsed} (Auto-Failover)`;
+            const note = `Auto-failover switched seamlessly to ${candidate.label} after: ${failoverFailures.join('; ')}.`;
+            groundingFallbackNote = [groundingFallbackNote, note].filter(Boolean).join('\n\n');
+          }
+          break;
+        } catch (candErr) {
+          if (candErr.name === 'AbortError') throw candErr;
+          const reason = String(candErr.message || 'request failed').replace(/\s+/g, ' ').trim().slice(0, 95);
+          const isAuthOrBilling = [401, 402, 403].includes(candErr.httpCode) || /invalid api key|insufficient credits/i.test(reason);
+          routeCooldowns.set(candidate.id, Date.now() + (isAuthOrBilling ? 300000 : 60000));
+          failoverFailures.push(`${candidate.label}: ${reason}`);
+        }
+      }
+
+      if (!synthRes) {
+        throw new Error(`All configured AI engines reached limits or failed:\n• ${failoverFailures.join('\n• ')}`);
       }
 
       const raw = synthRes.parsed || {};
@@ -1713,45 +1856,100 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
     const syncProviderVisibility = (provider) => {
       el('geminiProviderFields').classList.toggle('hidden', provider !== 'gemini');
       el('openAiProviderFields').classList.toggle('hidden', provider !== 'openai_compat');
+      el('vaultProviderFields').classList.toggle('hidden', provider !== 'vault');
     };
 
-    el('apiProviderSelect').onchange = () => syncProviderVisibility(el('apiProviderSelect').value);
+    const updateFailoverPreview = () => {
+      const selectedView = el('apiProviderSelect').value;
+      const effectiveProvider = selectedView === 'openai_compat' ? 'openai_compat' : 'gemini';
+      const draftChain = buildEfficiencyFailoverChain({
+        provider: effectiveProvider,
+        geminiKey: el('byokApiKeyInput').value,
+        autoFailover: el('autoFailoverToggle').checked,
+        oai: {
+          baseUrl: el('openAiBaseUrlInput').value,
+          model: el('openAiModelInput').value,
+          apiKey: el('openAiApiKeyInput').value
+        },
+        vault: {
+          mistral: el('vaultMistralKeyInput').value,
+          openrouter: el('vaultOpenRouterKeyInput').value,
+          cerebras: el('vaultCerebrasKeyInput').value,
+          groq: el('vaultGroqKeyInput').value,
+          github: el('vaultGithubKeyInput').value,
+          openai: el('vaultOpenAiPaidKeyInput').value,
+          anthropic: el('vaultClaudePaidKeyInput').value
+        }
+      });
+      el('failoverOrderPreview').textContent = draftChain.length === 0
+        ? 'Add keys below to seamlessly switch when tokens run out.'
+        : `Active order (${draftChain.length}): ${draftChain.map((c) => c.label).join(' → ')}`;
+    };
+
+    el('byokApiKeyInput').addEventListener('input', () => {
+      el('vaultGeminiKeyInput').value = el('byokApiKeyInput').value;
+      updateFailoverPreview();
+    });
+    el('vaultGeminiKeyInput').addEventListener('input', () => {
+      el('byokApiKeyInput').value = el('vaultGeminiKeyInput').value;
+      updateFailoverPreview();
+    });
+    [
+      'autoFailoverToggle', 'openAiBaseUrlInput', 'openAiModelInput', 'openAiApiKeyInput',
+      'vaultMistralKeyInput', 'vaultOpenRouterKeyInput', 'vaultCerebrasKeyInput',
+      'vaultGroqKeyInput', 'vaultGithubKeyInput', 'vaultOpenAiPaidKeyInput', 'vaultClaudePaidKeyInput'
+    ].forEach((id) => {
+      el(id).addEventListener('input', updateFailoverPreview);
+      el(id).addEventListener('change', updateFailoverPreview);
+    });
+
+    el('apiProviderSelect').onchange = () => {
+      syncProviderVisibility(el('apiProviderSelect').value);
+      updateFailoverPreview();
+    };
     el('presetOpenAiBtn').onclick = () => {
       el('openAiBaseUrlInput').value = 'https://api.openai.com/v1';
       el('openAiModelInput').value = 'gpt-4.1-mini';
       el('liveOpenAiModelsRow').innerHTML = '';
+      updateFailoverPreview();
     };
     el('presetClaudeBtn').onclick = () => {
       el('openAiBaseUrlInput').value = 'https://api.anthropic.com/v1';
       el('openAiModelInput').value = 'claude-sonnet-5-5';
       el('liveOpenAiModelsRow').innerHTML = '';
+      updateFailoverPreview();
     };
     el('presetOpenRouterBtn').onclick = () => {
       el('openAiBaseUrlInput').value = 'https://openrouter.ai/api/v1';
       el('openAiModelInput').value = 'openrouter/free';
       el('liveOpenAiModelsRow').innerHTML = '';
+      updateFailoverPreview();
     };
     el('presetMistralBtn').onclick = () => {
       el('openAiBaseUrlInput').value = 'https://api.mistral.ai/v1';
       el('openAiModelInput').value = 'mistral-small-latest';
       el('liveOpenAiModelsRow').innerHTML = '';
+      updateFailoverPreview();
     };
     el('presetOllamaBtn').onclick = () => {
       el('openAiBaseUrlInput').value = 'http://localhost:11434/v1';
       el('openAiModelInput').value = 'llama3.1:8b';
       el('openAiApiKeyInput').value = '';
       el('liveOpenAiModelsRow').innerHTML = '';
+      updateFailoverPreview();
     };
     el('presetLmStudioBtn').onclick = () => {
       el('openAiBaseUrlInput').value = 'http://localhost:1234/v1';
       el('openAiModelInput').value = 'local-model';
       el('openAiApiKeyInput').value = '';
       el('liveOpenAiModelsRow').innerHTML = '';
+      updateFailoverPreview();
     };
     el('presetGroqBtn').onclick = () => {
       el('openAiBaseUrlInput').value = 'https://api.groq.com/openai/v1';
       el('openAiModelInput').value = 'openai/gpt-oss-120b';
       el('liveOpenAiModelsRow').innerHTML = '';
+      updateFailoverPreview();
     };
     el('loadOpenAiModelsBtn').onclick = async () => {
       const btn = el('loadOpenAiModelsBtn');
@@ -1775,7 +1973,7 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
             chip.type = 'button';
             chip.className = 'chip-btn';
             chip.textContent = modelId;
-            chip.onclick = () => { el('openAiModelInput').value = modelId; };
+            chip.onclick = () => { el('openAiModelInput').value = modelId; updateFailoverPreview(); };
             row.appendChild(chip);
           });
         }
@@ -1790,13 +1988,24 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
     const openModal = () => {
       const provider = getProvider();
       const oai = getOpenAiConfig();
+      const vault = getKeyVault();
       el('apiProviderSelect').value = provider;
       syncProviderVisibility(provider);
+      el('autoFailoverToggle').checked = isAutoFailoverEnabled();
       el('byokApiKeyInput').value = getByokKey();
+      el('vaultGeminiKeyInput').value = getByokKey();
+      el('vaultMistralKeyInput').value = vault.mistral;
+      el('vaultOpenRouterKeyInput').value = vault.openrouter;
+      el('vaultCerebrasKeyInput').value = vault.cerebras;
+      el('vaultGroqKeyInput').value = vault.groq;
+      el('vaultGithubKeyInput').value = vault.github;
+      el('vaultOpenAiPaidKeyInput').value = vault.openai;
+      el('vaultClaudePaidKeyInput').value = vault.anthropic;
       el('openAiBaseUrlInput').value = oai.baseUrl;
       el('openAiModelInput').value = oai.model;
       el('openAiApiKeyInput').value = oai.apiKey;
       el('corsProxyInput').value = getCorsProxy();
+      updateFailoverPreview();
       el('settingsModalBackdrop').classList.remove('hidden');
     };
     el('openSettingsBtn').onclick = openModal;
@@ -1804,17 +2013,30 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
     el('closeSettingsBtn').onclick = () => el('settingsModalBackdrop').classList.add('hidden');
     el('cancelSettingsBtn').onclick = () => el('settingsModalBackdrop').classList.add('hidden');
     el('saveSettingsBtn').onclick = () => {
-      localStorage.setItem(STORAGE_KEY_PROVIDER, el('apiProviderSelect').value);
+      const selectedMode = el('apiProviderSelect').value;
+      const savedProvider = selectedMode === 'openai_compat' ? 'openai_compat' : 'gemini';
+      localStorage.setItem(STORAGE_KEY_PROVIDER, savedProvider);
+      localStorage.setItem(STORAGE_KEY_AUTO_FAILOVER, String(el('autoFailoverToggle').checked));
       localStorage.setItem(STORAGE_KEY_API, el('byokApiKeyInput').value.trim());
+      localStorage.setItem(STORAGE_KEY_VAULT, JSON.stringify({
+        mistral: el('vaultMistralKeyInput').value.trim(),
+        openrouter: el('vaultOpenRouterKeyInput').value.trim(),
+        cerebras: el('vaultCerebrasKeyInput').value.trim(),
+        groq: el('vaultGroqKeyInput').value.trim(),
+        github: el('vaultGithubKeyInput').value.trim(),
+        openai: el('vaultOpenAiPaidKeyInput').value.trim(),
+        anthropic: el('vaultClaudePaidKeyInput').value.trim()
+      }));
       localStorage.setItem(STORAGE_KEY_OAI_BASE, el('openAiBaseUrlInput').value.trim());
       localStorage.setItem(STORAGE_KEY_OAI_MODEL, el('openAiModelInput').value.trim());
       localStorage.setItem(STORAGE_KEY_OAI_KEY, el('openAiApiKeyInput').value.trim());
       localStorage.setItem(STORAGE_KEY_PROXY, el('corsProxyInput').value.trim());
       sessionGroundingBlocked = false;
       sessionProBlocked = false;
+      routeCooldowns.clear();
       updateStatusPill();
       el('settingsModalBackdrop').classList.add('hidden');
-      showToast('Settings saved locally.');
+      showToast('Settings & Failover Vault saved locally.');
     };
 
     el('clearCacheBtn').onclick = () => {

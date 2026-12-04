@@ -131,13 +131,31 @@ enum class AiEngineProvider(val displayName: String) {
     }
 }
 
+data class FailoverRouteCandidate(
+    val id: String,
+    val label: String,
+    val isGemini: Boolean,
+    val baseUrl: String = "",
+    val modelName: String = "",
+    val apiKey: String = "",
+    val efficiencyRank: Int = 0
+)
+
 data class ByokSettings(
     val provider: AiEngineProvider = AiEngineProvider.GEMINI,
     val apiKey: String = "",
     val corsProxyUrl: String = "",
     val openAiBaseUrl: String = "http://127.0.0.1:11434/v1",
     val openAiModel: String = "llama3.1:8b",
-    val openAiApiKey: String = ""
+    val openAiApiKey: String = "",
+    val autoFailoverEnabled: Boolean = true,
+    val mistralApiKey: String = "",
+    val openRouterApiKey: String = "",
+    val cerebrasApiKey: String = "",
+    val groqApiKey: String = "",
+    val githubModelsToken: String = "",
+    val openAiPaidKey: String = "",
+    val anthropicApiKey: String = ""
 ) {
     val isByokActive: Boolean
         get() = provider == AiEngineProvider.GEMINI && apiKey.isNotBlank()
@@ -146,6 +164,163 @@ data class ByokSettings(
         get() = provider == AiEngineProvider.OPENAI_COMPATIBLE &&
             openAiBaseUrl.isNotBlank() &&
             openAiModel.isNotBlank()
+
+    val configuredVaultCount: Int
+        get() = listOf(
+            apiKey,
+            mistralApiKey,
+            openRouterApiKey,
+            cerebrasApiKey,
+            groqApiKey,
+            githubModelsToken,
+            openAiPaidKey,
+            anthropicApiKey
+        ).count { it.isNotBlank() } + if (isOpenAiCompatibleActive) 1 else 0
+
+    val hasAnyConfiguredEngine: Boolean
+        get() = configuredVaultCount > 0
+
+    fun buildEfficiencyFailoverChain(): List<FailoverRouteCandidate> {
+        val rawCandidates = mutableListOf<FailoverRouteCandidate>()
+
+        fun addIfPresent(candidate: FailoverRouteCandidate, requireKey: Boolean = true) {
+            if (requireKey && candidate.apiKey.isBlank()) return
+            val normBase = candidate.baseUrl.trim().trimEnd('/').lowercase()
+            val duplicate = rawCandidates.any { existing ->
+                existing.isGemini == candidate.isGemini &&
+                    existing.baseUrl.trim().trimEnd('/').lowercase() == normBase &&
+                    existing.apiKey.trim() == candidate.apiKey.trim()
+            }
+            if (!duplicate) {
+                rawCandidates += candidate
+            }
+        }
+
+        if (isOpenAiCompatibleActive) {
+            addIfPresent(
+                FailoverRouteCandidate(
+                    id = "custom_primary",
+                    label = "Primary (${openAiModel.trim()})",
+                    isGemini = false,
+                    baseUrl = openAiBaseUrl.trim(),
+                    modelName = openAiModel.trim(),
+                    apiKey = openAiApiKey.trim(),
+                    efficiencyRank = 0
+                ),
+                requireKey = false
+            )
+        }
+
+        if (!autoFailoverEnabled && rawCandidates.isNotEmpty()) {
+            return rawCandidates
+        }
+
+        // Efficiency order: Highest free quota/grounding efficiency -> tightest free limits -> paid credits last
+        addIfPresent(
+            FailoverRouteCandidate(
+                id = "gemini",
+                label = "Google Gemini",
+                isGemini = true,
+                apiKey = apiKey.trim(),
+                efficiencyRank = 1
+            )
+        )
+        addIfPresent(
+            FailoverRouteCandidate(
+                id = "mistral",
+                label = "Mistral AI",
+                isGemini = false,
+                baseUrl = "https://api.mistral.ai/v1",
+                modelName = "mistral-small-latest",
+                apiKey = mistralApiKey.trim(),
+                efficiencyRank = 2
+            )
+        )
+        addIfPresent(
+            FailoverRouteCandidate(
+                id = "openrouter",
+                label = "OpenRouter Free",
+                isGemini = false,
+                baseUrl = "https://openrouter.ai/api/v1",
+                modelName = "openrouter/free",
+                apiKey = openRouterApiKey.trim(),
+                efficiencyRank = 3
+            )
+        )
+        addIfPresent(
+            FailoverRouteCandidate(
+                id = "cerebras",
+                label = "Cerebras",
+                isGemini = false,
+                baseUrl = "https://api.cerebras.ai/v1",
+                modelName = "llama-3.3-70b",
+                apiKey = cerebrasApiKey.trim(),
+                efficiencyRank = 4
+            )
+        )
+        addIfPresent(
+            FailoverRouteCandidate(
+                id = "groq",
+                label = "Groq Cloud",
+                isGemini = false,
+                baseUrl = "https://api.groq.com/openai/v1",
+                modelName = "openai/gpt-oss-120b",
+                apiKey = groqApiKey.trim(),
+                efficiencyRank = 5
+            )
+        )
+        addIfPresent(
+            FailoverRouteCandidate(
+                id = "github_models",
+                label = "GitHub Models",
+                isGemini = false,
+                baseUrl = "https://models.inference.ai.azure.com",
+                modelName = "gpt-4.1-mini",
+                apiKey = githubModelsToken.trim(),
+                efficiencyRank = 6
+            )
+        )
+        addIfPresent(
+            FailoverRouteCandidate(
+                id = "openai_paid",
+                label = "OpenAI (ChatGPT)",
+                isGemini = false,
+                baseUrl = "https://api.openai.com/v1",
+                modelName = "gpt-4.1-mini",
+                apiKey = openAiPaidKey.trim(),
+                efficiencyRank = 7
+            )
+        )
+        addIfPresent(
+            FailoverRouteCandidate(
+                id = "anthropic_paid",
+                label = "Anthropic Claude",
+                isGemini = false,
+                baseUrl = "https://api.anthropic.com/v1",
+                modelName = "claude-sonnet-5-5",
+                apiKey = anthropicApiKey.trim(),
+                efficiencyRank = 8
+            )
+        )
+
+        if (provider == AiEngineProvider.GEMINI && openAiApiKey.isNotBlank() &&
+            openAiBaseUrl.isNotBlank() && openAiModel.isNotBlank()
+        ) {
+            addIfPresent(
+                FailoverRouteCandidate(
+                    id = "custom_fallback",
+                    label = "Custom (${openAiModel.trim()})",
+                    isGemini = false,
+                    baseUrl = openAiBaseUrl.trim(),
+                    modelName = openAiModel.trim(),
+                    apiKey = openAiApiKey.trim(),
+                    efficiencyRank = 9
+                )
+            )
+        }
+
+        return if (autoFailoverEnabled) rawCandidates else rawCandidates.take(1)
+    }
 }
 
 enum class AuthorityCurrencyStatus(val badgeText: String) {

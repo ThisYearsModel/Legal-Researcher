@@ -8,7 +8,9 @@ import com.example.ai.UkLegalSkillsClient
 import com.example.ai.optCleanString
 import com.example.data.FederatedAtomSearchClient
 import com.example.data.ResearchResultSerializer
+import com.example.model.AiEngineProvider
 import com.example.model.AnalysisSection
+import com.example.model.ByokSettings
 import com.example.model.CommentarySource
 import com.example.model.GroundingSource
 import com.example.model.IssueFraming
@@ -309,5 +311,65 @@ class ExampleRobolectricTest {
         assertEquals(LegalPlaybook.UK_GDPR_AUDIT, restored.config.playbook)
         assertEquals("gh:davendra/uk-legal-skills:skills/gdpr/SKILL.md", restored.config.activeSkillId)
         assertEquals("UK GDPR Audit", restored.config.activeSkillName)
+    }
+
+    @Test
+    fun `buildEfficiencyFailoverChain orders free providers before paid credits`() {
+        val settings = ByokSettings(
+            provider = AiEngineProvider.GEMINI,
+            apiKey = "gem-key",
+            autoFailoverEnabled = true,
+            mistralApiKey = "mis-key",
+            openRouterApiKey = "or-key",
+            cerebrasApiKey = "cer-key",
+            groqApiKey = "grq-key",
+            githubModelsToken = "gh-key",
+            openAiPaidKey = "oa-key",
+            anthropicApiKey = "ant-key"
+        )
+        val ids = settings.buildEfficiencyFailoverChain().map { it.id }
+        assertEquals(
+            listOf(
+                "gemini",
+                "mistral",
+                "openrouter",
+                "cerebras",
+                "groq",
+                "github_models",
+                "openai_paid",
+                "anthropic_paid"
+            ),
+            ids
+        )
+        assertEquals(8, settings.configuredVaultCount)
+    }
+
+    @Test
+    fun `buildEfficiencyFailoverChain puts primary OpenAI-compatible first and deduplicates vault match`() {
+        val settings = ByokSettings(
+            provider = AiEngineProvider.OPENAI_COMPATIBLE,
+            openAiBaseUrl = "https://api.mistral.ai/v1/",
+            openAiModel = "mistral-large-latest",
+            openAiApiKey = "mis-key",
+            autoFailoverEnabled = true,
+            apiKey = "gem-key",
+            mistralApiKey = "mis-key",
+            openRouterApiKey = "or-key"
+        )
+        val ids = settings.buildEfficiencyFailoverChain().map { it.id }
+        assertEquals(listOf("custom_primary", "gemini", "openrouter"), ids)
+    }
+
+    @Test
+    fun `buildEfficiencyFailoverChain respects autoFailoverEnabled false`() {
+        val settings = ByokSettings(
+            provider = AiEngineProvider.GEMINI,
+            apiKey = "gem-key",
+            autoFailoverEnabled = false,
+            mistralApiKey = "mis-key",
+            openRouterApiKey = "or-key"
+        )
+        val ids = settings.buildEfficiencyFailoverChain().map { it.id }
+        assertEquals(listOf("gemini"), ids)
     }
 }

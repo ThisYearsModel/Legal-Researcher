@@ -43,6 +43,14 @@ class WorkspacePreferencesRepository(private val context: Context) {
         val OPENAI_BASE_URL = stringPreferencesKey("openai_base_url")
         val OPENAI_MODEL = stringPreferencesKey("openai_model")
         val OPENAI_API_KEY = stringPreferencesKey("openai_api_key")
+        val AUTO_FAILOVER_ENABLED = booleanPreferencesKey("auto_failover_enabled")
+        val MISTRAL_API_KEY = stringPreferencesKey("mistral_api_key")
+        val OPENROUTER_API_KEY = stringPreferencesKey("openrouter_api_key")
+        val CEREBRAS_API_KEY = stringPreferencesKey("cerebras_api_key")
+        val GROQ_API_KEY = stringPreferencesKey("groq_api_key")
+        val GITHUB_MODELS_TOKEN = stringPreferencesKey("github_models_token")
+        val OPENAI_PAID_KEY = stringPreferencesKey("openai_paid_key")
+        val ANTHROPIC_API_KEY = stringPreferencesKey("anthropic_api_key")
     }
 
     val importedSkills: Flow<List<ImportedLegalSkill>> = context.workspaceDataStore.data.map { prefs ->
@@ -90,7 +98,15 @@ class WorkspacePreferencesRepository(private val context: Context) {
                 ?: "http://127.0.0.1:11434/v1",
             openAiModel = prefs[Keys.OPENAI_MODEL]?.trim()?.takeIf { it.isNotEmpty() }
                 ?: "llama3.1:8b",
-            openAiApiKey = prefs[Keys.OPENAI_API_KEY].orEmpty().trim()
+            openAiApiKey = prefs[Keys.OPENAI_API_KEY].orEmpty().trim(),
+            autoFailoverEnabled = prefs[Keys.AUTO_FAILOVER_ENABLED] ?: true,
+            mistralApiKey = prefs[Keys.MISTRAL_API_KEY].orEmpty().trim(),
+            openRouterApiKey = prefs[Keys.OPENROUTER_API_KEY].orEmpty().trim(),
+            cerebrasApiKey = prefs[Keys.CEREBRAS_API_KEY].orEmpty().trim(),
+            groqApiKey = prefs[Keys.GROQ_API_KEY].orEmpty().trim(),
+            githubModelsToken = prefs[Keys.GITHUB_MODELS_TOKEN].orEmpty().trim(),
+            openAiPaidKey = prefs[Keys.OPENAI_PAID_KEY].orEmpty().trim(),
+            anthropicApiKey = prefs[Keys.ANTHROPIC_API_KEY].orEmpty().trim()
         )
     }
 
@@ -172,6 +188,14 @@ class WorkspacePreferencesRepository(private val context: Context) {
             prefs[Keys.OPENAI_BASE_URL] = settings.openAiBaseUrl.trim()
             prefs[Keys.OPENAI_MODEL] = settings.openAiModel.trim()
             prefs[Keys.OPENAI_API_KEY] = settings.openAiApiKey.trim()
+            prefs[Keys.AUTO_FAILOVER_ENABLED] = settings.autoFailoverEnabled
+            prefs[Keys.MISTRAL_API_KEY] = settings.mistralApiKey.trim()
+            prefs[Keys.OPENROUTER_API_KEY] = settings.openRouterApiKey.trim()
+            prefs[Keys.CEREBRAS_API_KEY] = settings.cerebrasApiKey.trim()
+            prefs[Keys.GROQ_API_KEY] = settings.groqApiKey.trim()
+            prefs[Keys.GITHUB_MODELS_TOKEN] = settings.githubModelsToken.trim()
+            prefs[Keys.OPENAI_PAID_KEY] = settings.openAiPaidKey.trim()
+            prefs[Keys.ANTHROPIC_API_KEY] = settings.anthropicApiKey.trim()
         }
     }
 

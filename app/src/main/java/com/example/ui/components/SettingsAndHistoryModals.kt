@@ -55,6 +55,7 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import com.example.ai.OpenAiCompatibleRestClient
@@ -86,12 +87,39 @@ fun ByokSettingsDialog(
         mutableStateOf(currentSettings.openAiModel.ifBlank { "llama3.1:8b" })
     }
     var openAiApiKey by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.openAiApiKey) }
+    var autoFailoverEnabled by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.autoFailoverEnabled) }
+    var mistralApiKey by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.mistralApiKey) }
+    var openRouterApiKey by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.openRouterApiKey) }
+    var cerebrasApiKey by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.cerebrasApiKey) }
+    var groqApiKey by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.groqApiKey) }
+    var githubModelsToken by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.githubModelsToken) }
+    var openAiPaidKey by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.openAiPaidKey) }
+    var anthropicApiKey by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.anthropicApiKey) }
+    var showVaultTab by rememberSaveable { mutableStateOf(false) }
     var showKey by rememberSaveable { mutableStateOf(false) }
     var discoveredModels by remember { mutableStateOf<List<String>>(emptyList()) }
     var isFetchingModels by remember { mutableStateOf(false) }
     var fetchModelsError by remember { mutableStateOf<String?>(null) }
     val modalScope = rememberCoroutineScope()
     val modelClient = remember { OpenAiCompatibleRestClient() }
+
+    val draftSettings = ByokSettings(
+        provider = provider,
+        apiKey = apiKey.trim(),
+        corsProxyUrl = proxyUrl.trim(),
+        openAiBaseUrl = openAiBaseUrl.trim(),
+        openAiModel = openAiModel.trim(),
+        openAiApiKey = openAiApiKey.trim(),
+        autoFailoverEnabled = autoFailoverEnabled,
+        mistralApiKey = mistralApiKey.trim(),
+        openRouterApiKey = openRouterApiKey.trim(),
+        cerebrasApiKey = cerebrasApiKey.trim(),
+        groqApiKey = groqApiKey.trim(),
+        githubModelsToken = githubModelsToken.trim(),
+        openAiPaidKey = openAiPaidKey.trim(),
+        anthropicApiKey = anthropicApiKey.trim()
+    )
+    val draftChain = draftSettings.buildEfficiencyFailoverChain()
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -106,7 +134,7 @@ fun ByokSettingsDialog(
                     tint = MaterialTheme.colorScheme.primary
                 )
                 Text(
-                    text = "AI Engine & Feed Settings",
+                    text = "AI Engine & Failover Vault",
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -119,8 +147,46 @@ fun ByokSettingsDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Auto-Failover (Most Efficient → Least)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = if (draftChain.isEmpty()) {
+                                    "Add 2+ keys in the Vault to auto-switch if tokens run out."
+                                } else {
+                                    "Active order (${draftChain.size}): ${draftChain.joinToString(" → ") { it.label }}"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = autoFailoverEnabled,
+                            onCheckedChange = { autoFailoverEnabled = it },
+                            modifier = Modifier.testTag("auto_failover_switch")
+                        )
+                    }
+                }
+
                 Text(
-                    text = "AI RESEARCH ENGINE",
+                    text = "AI RESEARCH ENGINE & KEY VAULT",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -130,24 +196,149 @@ fun ByokSettingsDialog(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     FilterChip(
-                        selected = provider == AiEngineProvider.GEMINI,
-                        onClick = { provider = AiEngineProvider.GEMINI },
+                        selected = !showVaultTab && provider == AiEngineProvider.GEMINI,
+                        onClick = {
+                            showVaultTab = false
+                            provider = AiEngineProvider.GEMINI
+                        },
                         label = { Text("Google Gemini API") },
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("provider_gemini_chip")
                     )
                     FilterChip(
-                        selected = provider == AiEngineProvider.OPENAI_COMPATIBLE,
-                        onClick = { provider = AiEngineProvider.OPENAI_COMPATIBLE },
+                        selected = !showVaultTab && provider == AiEngineProvider.OPENAI_COMPATIBLE,
+                        onClick = {
+                            showVaultTab = false
+                            provider = AiEngineProvider.OPENAI_COMPATIBLE
+                        },
                         label = { Text("ChatGPT / Claude / Ollama") },
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("provider_local_chip")
                     )
+                    FilterChip(
+                        selected = showVaultTab,
+                        onClick = { showVaultTab = true },
+                        label = { Text("Failover Vault (${draftSettings.configuredVaultCount})") },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("provider_vault_chip")
+                    )
                 }
 
-                if (provider == AiEngineProvider.GEMINI) {
+                if (showVaultTab) {
+                    Surface(
+                        color = StrongAuthorityBg,
+                        border = BorderStroke(1.dp, StrongAuthorityBorder),
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Seamless Efficiency Failover Order",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = StrongAuthorityFg
+                            )
+                            Text(
+                                text = "1. Google Gemini (Free + Grounding) → 2. Mistral (High Free Cap) → 3. OpenRouter (:free) → 4. Cerebras → 5. Groq (Short-Query Cap) → 6. GitHub Models → 7. OpenAI Paid → 8. Claude Paid.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StrongAuthorityFg
+                            )
+                            Text(
+                                text = "When any provider hits quota/429/TPM or times out, the next saved key takes over automatically.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StrongAuthorityFg
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(
+                            onClick = { showKey = !showKey },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (showKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (showKey) "Hide All Keys" else "Show All Keys")
+                        }
+                    }
+
+                    VaultSecretField(
+                        label = "1. Google Gemini API Key (Best: Grounding + Free)",
+                        value = apiKey,
+                        placeholder = "AIza...",
+                        showKey = showKey,
+                        onValueChange = { apiKey = it },
+                        testTag = "vault_gemini_key_input"
+                    )
+                    VaultSecretField(
+                        label = "2. Mistral AI Key (mistral-small-latest Free Tier)",
+                        value = mistralApiKey,
+                        placeholder = "console.mistral.ai key",
+                        showKey = showKey,
+                        onValueChange = { mistralApiKey = it },
+                        testTag = "vault_mistral_key_input"
+                    )
+                    VaultSecretField(
+                        label = "3. OpenRouter Key (openrouter/free Router)",
+                        value = openRouterApiKey,
+                        placeholder = "sk-or-v1-...",
+                        showKey = showKey,
+                        onValueChange = { openRouterApiKey = it },
+                        testTag = "vault_openrouter_key_input"
+                    )
+                    VaultSecretField(
+                        label = "4. Cerebras Free API Key (llama-3.3-70b)",
+                        value = cerebrasApiKey,
+                        placeholder = "csk-...",
+                        showKey = showKey,
+                        onValueChange = { cerebrasApiKey = it },
+                        testTag = "vault_cerebras_key_input"
+                    )
+                    VaultSecretField(
+                        label = "5. Groq Cloud Key (Short-Query Fast Backup)",
+                        value = groqApiKey,
+                        placeholder = "gsk_...",
+                        showKey = showKey,
+                        onValueChange = { groqApiKey = it },
+                        testTag = "vault_groq_key_input"
+                    )
+                    VaultSecretField(
+                        label = "6. GitHub Models PAT (Free Prototyping Backup)",
+                        value = githubModelsToken,
+                        placeholder = "github_pat_...",
+                        showKey = showKey,
+                        onValueChange = { githubModelsToken = it },
+                        testTag = "vault_github_key_input"
+                    )
+                    VaultSecretField(
+                        label = "7. OpenAI Paid Key (Last-Resort ChatGPT)",
+                        value = openAiPaidKey,
+                        placeholder = "sk-...",
+                        showKey = showKey,
+                        onValueChange = { openAiPaidKey = it },
+                        testTag = "vault_openai_paid_key_input"
+                    )
+                    VaultSecretField(
+                        label = "8. Anthropic Paid Key (Last-Resort Claude)",
+                        value = anthropicApiKey,
+                        placeholder = "sk-ant-...",
+                        showKey = showKey,
+                        onValueChange = { anthropicApiKey = it },
+                        testTag = "vault_anthropic_paid_key_input"
+                    )
+                } else if (provider == AiEngineProvider.GEMINI) {
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer,
                         shape = MaterialTheme.shapes.small,
@@ -497,16 +688,7 @@ fun ByokSettingsDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    onSave(
-                        ByokSettings(
-                            provider = provider,
-                            apiKey = apiKey.trim(),
-                            corsProxyUrl = proxyUrl.trim(),
-                            openAiBaseUrl = openAiBaseUrl.trim(),
-                            openAiModel = openAiModel.trim(),
-                            openAiApiKey = openAiApiKey.trim()
-                        )
-                    )
+                    onSave(draftSettings)
                     onDismiss()
                 },
                 modifier = Modifier
@@ -524,6 +706,38 @@ fun ByokSettingsDialog(
                 Text("Cancel")
             }
         }
+    )
+}
+
+@Composable
+private fun VaultSecretField(
+    label: String,
+    value: String,
+    placeholder: String,
+    showKey: Boolean,
+    onValueChange: (String) -> Unit,
+    testTag: String
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        placeholder = { Text(placeholder) },
+        singleLine = true,
+        visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+        trailingIcon = {
+            if (value.isNotEmpty()) {
+                IconButton(onClick = { onValueChange("") }) {
+                    Icon(
+                        imageVector = Icons.Default.Clear,
+                        contentDescription = "Clear key"
+                    )
+                }
+            }
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(testTag)
     )
 }
 

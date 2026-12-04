@@ -214,10 +214,19 @@
         <button id="closeSettingsBtn" class="icon-btn dark" type="button" aria-label="Close Settings">✕</button>
       </div>
       <div class="modal-body">
-        <label class="field-label" for="apiProviderSelect">AI Engine Provider</label>
+        <label class="toggle-card" style="margin-bottom:10px;">
+          <div>
+            <div class="toggle-title">Auto-Failover (Most Efficient → Least)</div>
+            <div class="toggle-sub" id="failoverOrderPreview">Add keys below to seamlessly switch when tokens run out.</div>
+          </div>
+          <input type="checkbox" id="autoFailoverToggle" checked />
+        </label>
+
+        <label class="field-label" for="apiProviderSelect">Primary Engine / Multi-Key Vault</label>
         <select id="apiProviderSelect">
           <option value="gemini">Google Gemini API (1-Call Quota Saver)</option>
           <option value="openai_compat">Local AI (Ollama / LM Studio — Unlimited) or OpenAI-Compatible API</option>
+          <option value="vault">Multi-Key Failover Vault (Enter All Keys)</option>
         </select>
 
         <div id="geminiProviderFields" class="provider-fields">
@@ -226,7 +235,7 @@
             <ol>
               <li>Visit <a href="https://aistudio.google.com" target="_blank" rel="noopener noreferrer">aistudio.google.com</a> and click <strong>Get API key → Create API key</strong>.</li>
               <li>Paste your key below. Each research query now uses <strong>only 1 API call</strong> (combined Issue Spotter + Synthesis) and caches results locally in <code>IndexedDB</code>.</li>
-              <li>Note: All public cloud free tiers enforce RPM/RPD limits. For truly unlimited free queries on desktop, switch the provider above to <strong>Local AI (Ollama)</strong>.</li>
+              <li>Switch to <strong>Multi-Key Failover Vault</strong> above to add backup keys (Mistral, OpenRouter, Cerebras, Groq, GitHub, OpenAI, Claude) for seamless failover.</li>
             </ol>
           </div>
 
@@ -266,6 +275,37 @@
 
           <label class="field-label" for="openAiApiKeyInput">API Key (Optional for Local Ollama/LM Studio)</label>
           <input id="openAiApiKeyInput" type="password" placeholder="Leave blank for local Ollama / LM Studio" autocomplete="off" />
+        </div>
+
+        <div id="vaultProviderFields" class="provider-fields hidden">
+          <div class="instructions-box">
+            <h4>Efficiency Priority Chain (Free Tiers First → Paid Last):</h4>
+            <p class="muted-small">1. Google Gemini → 2. Mistral AI → 3. OpenRouter (<code>:free</code>) → 4. Cerebras → 5. Groq Cloud → 6. GitHub Models → 7. OpenAI Paid → 8. Anthropic Claude Paid. All keys stay locally in browser <code>localStorage</code>.</p>
+          </div>
+
+          <label class="field-label" for="vaultGeminiKeyInput">1. Google Gemini API Key (Best: Free + Grounding)</label>
+          <input id="vaultGeminiKeyInput" type="password" placeholder="AIza..." autocomplete="off" />
+
+          <label class="field-label" for="vaultMistralKeyInput">2. Mistral AI Key (<code>mistral-small-latest</code> Free Tier)</label>
+          <input id="vaultMistralKeyInput" type="password" placeholder="console.mistral.ai key" autocomplete="off" />
+
+          <label class="field-label" for="vaultOpenRouterKeyInput">3. OpenRouter Key (<code>openrouter/free</code>)</label>
+          <input id="vaultOpenRouterKeyInput" type="password" placeholder="sk-or-v1-..." autocomplete="off" />
+
+          <label class="field-label" for="vaultCerebrasKeyInput">4. Cerebras Free API Key (<code>llama-3.3-70b</code>)</label>
+          <input id="vaultCerebrasKeyInput" type="password" placeholder="csk-..." autocomplete="off" />
+
+          <label class="field-label" for="vaultGroqKeyInput">5. Groq Cloud Key (Short-Query Fast Backup)</label>
+          <input id="vaultGroqKeyInput" type="password" placeholder="gsk_..." autocomplete="off" />
+
+          <label class="field-label" for="vaultGithubKeyInput">6. GitHub Models PAT (Free Prototyping Backup)</label>
+          <input id="vaultGithubKeyInput" type="password" placeholder="github_pat_..." autocomplete="off" />
+
+          <label class="field-label" for="vaultOpenAiPaidKeyInput">7. OpenAI Paid Key (Last-Resort ChatGPT)</label>
+          <input id="vaultOpenAiPaidKeyInput" type="password" placeholder="sk-..." autocomplete="off" />
+
+          <label class="field-label" for="vaultClaudePaidKeyInput">8. Anthropic Paid Key (Last-Resort Claude)</label>
+          <input id="vaultClaudePaidKeyInput" type="password" placeholder="sk-ant-..." autocomplete="off" />
         </div>
 
         <label class="field-label" for="corsProxyInput">Optional CORS Proxy URL (for TNA / legislation.gov.uk Atom Feeds)</label>

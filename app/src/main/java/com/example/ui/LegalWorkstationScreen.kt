@@ -533,12 +533,16 @@ private fun ActiveConfigSummaryBar(
                         else -> "Flash (Free/Fast)"
                     }
                 )
+                val failoverChain = byok.buildEfficiencyFailoverChain()
                 val engineLabel = when {
-                    byok.isOpenAiCompatibleActive -> "Local AI · ${byok.openAiModel}"
+                    byok.autoFailoverEnabled && failoverChain.size > 1 ->
+                        "Auto-Failover (${failoverChain.size} keys · ${failoverChain.first().label})"
+                    byok.isOpenAiCompatibleActive -> "Custom · ${byok.openAiModel}"
                     byok.isByokActive -> {
                         val suffix = byok.apiKey.takeLast(4)
                         if (suffix.isNotEmpty()) "BYOK ·••$suffix" else "BYOK Key Active"
                     }
+                    failoverChain.isNotEmpty() -> failoverChain.first().label
                     firebaseAvailable -> "Built-in Gemini"
                     else -> "API Key / Ollama Needed (Tap ⚙)"
                 }

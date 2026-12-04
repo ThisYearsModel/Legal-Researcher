@@ -157,6 +157,7 @@ class LegalResearchViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun saveByokSettings(settings: ByokSettings) {
+        researchRepo.clearRouteCooldowns()
         viewModelScope.launch { prefsRepo.saveByokSettings(settings) }
     }
 

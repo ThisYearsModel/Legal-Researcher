@@ -175,9 +175,16 @@ class OpenAiCompatibleRestClient {
             }
         }
 
+        val lowerBase = baseUrl.lowercase()
         val prefix = when {
             isAnthropic -> "Claude"
             isOpenRouter -> "OpenRouter"
+            "mistral.ai" in lowerBase -> "Mistral"
+            "groq.com" in lowerBase -> "Groq"
+            "cerebras.ai" in lowerBase -> "Cerebras"
+            "models.inference.ai.azure.com" in lowerBase -> "GitHub Models"
+            "api.openai.com" in lowerBase -> "OpenAI"
+            "127.0.0.1" in lowerBase || "localhost" in lowerBase -> "Local AI"
             else -> "OpenAI-Compat"
         }
         val displayModel = routedModelName ?: activeModel
