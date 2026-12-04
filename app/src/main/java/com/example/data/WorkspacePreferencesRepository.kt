@@ -52,6 +52,7 @@ class WorkspacePreferencesRepository(private val context: Context) {
         val OPENAI_PAID_KEY = stringPreferencesKey("openai_paid_key")
         val ANTHROPIC_API_KEY = stringPreferencesKey("anthropic_api_key")
         val ENABLE_GEMINI_GROUNDING = booleanPreferencesKey("enable_gemini_search_grounding")
+        val TAVILY_API_KEY = stringPreferencesKey("tavily_api_key")
     }
 
     val importedSkills: Flow<List<ImportedLegalSkill>> = context.workspaceDataStore.data.map { prefs ->
@@ -108,7 +109,8 @@ class WorkspacePreferencesRepository(private val context: Context) {
             groqApiKey = prefs[Keys.GROQ_API_KEY].orEmpty().trim(),
             githubModelsToken = prefs[Keys.GITHUB_MODELS_TOKEN].orEmpty().trim(),
             openAiPaidKey = prefs[Keys.OPENAI_PAID_KEY].orEmpty().trim(),
-            anthropicApiKey = prefs[Keys.ANTHROPIC_API_KEY].orEmpty().trim()
+            anthropicApiKey = prefs[Keys.ANTHROPIC_API_KEY].orEmpty().trim(),
+            tavilyApiKey = prefs[Keys.TAVILY_API_KEY].orEmpty().trim()
         )
     }
 
@@ -199,6 +201,7 @@ class WorkspacePreferencesRepository(private val context: Context) {
             prefs[Keys.GITHUB_MODELS_TOKEN] = settings.githubModelsToken.trim()
             prefs[Keys.OPENAI_PAID_KEY] = settings.openAiPaidKey.trim()
             prefs[Keys.ANTHROPIC_API_KEY] = settings.anthropicApiKey.trim()
+            prefs[Keys.TAVILY_API_KEY] = settings.tavilyApiKey.trim()
         }
     }
 

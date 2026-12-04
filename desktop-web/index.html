@@ -245,7 +245,7 @@
           <label class="toggle-card" style="margin-top:10px;">
             <div>
               <div class="toggle-title">Gemini Live Web Grounding</div>
-              <div class="toggle-sub">Turn off on free AI Studio keys if Google Search Grounding triggers separate 429 quota limits while text tokens remain available.</div>
+              <div class="toggle-sub">Turn off on free AI Studio keys if Google Search Grounding triggers separate 429 quota limits. Use Free Tavily Grounding below for zero-charge BAILII search.</div>
             </div>
             <input type="checkbox" id="geminiGroundingToggle" checked />
           </label>
@@ -294,10 +294,10 @@
           <label class="field-label" for="vaultGeminiKeyInput">1. Google Gemini API Key (Best: Free + Grounding)</label>
           <input id="vaultGeminiKeyInput" type="password" placeholder="AIza..." autocomplete="off" />
 
-          <label class="field-label" for="vaultMistralKeyInput">2. Mistral AI Key (<code>mistral-small-latest</code> Free Tier)</label>
+          <label class="field-label" for="vaultMistralKeyInput">2. Mistral AI Key (Requires free Experiment plan in Billing)</label>
           <input id="vaultMistralKeyInput" type="password" placeholder="console.mistral.ai key" autocomplete="off" />
 
-          <label class="field-label" for="vaultOpenRouterKeyInput">3. OpenRouter Key (<code>openrouter/free</code>)</label>
+          <label class="field-label" for="vaultOpenRouterKeyInput">3. OpenRouter Key (<code>openrouter/free</code> + live <code>:free</code> fallback)</label>
           <input id="vaultOpenRouterKeyInput" type="password" placeholder="sk-or-v1-..." autocomplete="off" />
 
           <label class="field-label" for="vaultCerebrasKeyInput">4. Cerebras Free API Key (<code>llama-3.3-70b</code>)</label>
@@ -315,6 +315,17 @@
           <label class="field-label" for="vaultClaudePaidKeyInput">8. Anthropic Paid Key (Last-Resort Claude)</label>
           <input id="vaultClaudePaidKeyInput" type="password" placeholder="sk-ant-..." autocomplete="off" />
         </div>
+
+        <div class="instructions-box" style="margin-top:14px;">
+          <h4>Free BAILII &amp; Web Grounding (Never Charged):</h4>
+          <ol>
+            <li><strong>Tavily (No Card Required):</strong> Create a free key at <a href="https://app.tavily.com" target="_blank" rel="noopener noreferrer">app.tavily.com</a> (1,000 searches/month — hard-stops instead of charging). Grounds <code>bailii.org</code>, TNA, <code>legislation.gov.uk</code> &amp; <code>ukscblog.com</code> for Gemini, OpenRouter, Mistral, Cerebras, Groq &amp; Claude.</li>
+            <li><strong>Google Search Grounding Warning:</strong> Google's 5,000/mo free grounding tier requires a linked Cloud Billing account, and Cloud Budgets only alert. To never be charged by Google, either leave billing unlinked (use Tavily + 1-click BAILII query links) or set a hard daily quota ceiling under <strong>Google Cloud Console → APIs &amp; Services → Generative Language API → Quotas</strong>.</li>
+          </ol>
+        </div>
+
+        <label class="field-label" for="tavilyApiKeyInput">Tavily Free Grounding Key (BAILII + UK Law — Optional)</label>
+        <input id="tavilyApiKeyInput" type="password" placeholder="tvly-..." autocomplete="off" />
 
         <label class="field-label" for="corsProxyInput">Optional CORS Proxy URL (for TNA / legislation.gov.uk Atom Feeds)</label>
         <input id="corsProxyInput" type="url" placeholder="https://your-cors-proxy.example.com/?url=" />

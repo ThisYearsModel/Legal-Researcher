@@ -11,8 +11,12 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
 import java.io.StringReader
 import java.net.URLEncoder
@@ -31,7 +35,9 @@ class FederatedAtomSearchClient {
     data class FederatedSweepBundle(
         val tnaEntries: List<FederatedFeedEntry>,
         val legislationEntries: List<FederatedFeedEntry>,
-        val citedAuthoritiesInTna: List<String> = emptyList()
+        val citedAuthoritiesInTna: List<String> = emptyList(),
+        val bailiiWebGroundingEntries: List<FederatedFeedEntry> = emptyList(),
+        val tavilyQueriesExecuted: List<String> = emptyList()
     )
 
     fun extractLocalSearchHints(query: String): IssueFraming {
@@ -78,7 +84,8 @@ class FederatedAtomSearchClient {
     suspend fun runSweeps1And2(
         framing: IssueFraming,
         config: WorkspaceConfig,
-        corsProxyUrl: String
+        corsProxyUrl: String,
+        tavilyApiKey: String = ""
     ): FederatedSweepBundle = coroutineScope {
         val tnaDeferred = if (config.sourceToggles.bailiiAndTna) {
             async(Dispatchers.IO) {
@@ -130,11 +137,165 @@ class FederatedAtomSearchClient {
             emptyList()
         }
 
+        val (bailiiWebHits, tavilyQueries) = if (tavilyApiKey.isNotBlank()) {
+            runTavilyBailiiAndCommentarySearch(
+                framing = framing,
+                config = config,
+                citedInTna = citedInTna,
+                tavilyApiKey = tavilyApiKey.trim()
+            )
+        } else {
+            emptyList<FederatedFeedEntry>() to emptyList()
+        }
+
         FederatedSweepBundle(
             tnaEntries = sortedTna,
             legislationEntries = legEntries,
-            citedAuthoritiesInTna = citedInTna
+            citedAuthoritiesInTna = citedInTna,
+            bailiiWebGroundingEntries = bailiiWebHits,
+            tavilyQueriesExecuted = tavilyQueries
         )
+    }
+
+    private suspend fun runTavilyBailiiAndCommentarySearch(
+        framing: IssueFraming,
+        config: WorkspaceConfig,
+        citedInTna: List<String>,
+        tavilyApiKey: String
+    ): Pair<List<FederatedFeedEntry>, List<String>> = coroutineScope {
+        val primaryTopic = framing.allFourQueries.firstOrNull().orEmpty().take(100)
+        val queriesExecuted = mutableListOf<String>()
+
+        val bailiiQuery = buildString {
+            if (citedInTna.isNotEmpty()) {
+                append(citedInTna.take(2).joinToString(" OR "))
+                if (primaryTopic.isNotBlank()) append(" ")
+            }
+            append(primaryTopic)
+        }.trim().take(240)
+
+        val bailiiDeferred = if (config.sourceToggles.bailiiAndTna && bailiiQuery.isNotBlank()) {
+            queriesExecuted += "site:bailii.org $bailiiQuery"
+            async(Dispatchers.IO) {
+                executeTavilySearch(
+                    apiKey = tavilyApiKey,
+                    query = bailiiQuery,
+                    includeDomains = listOf("bailii.org"),
+                    sweepSource = "BAILII (Tavily Free Grounding)",
+                    maxResults = 6
+                )
+            }
+        } else {
+            async { emptyList() }
+        }
+
+        val commentaryQuery = framing.legalDoctrinesAndIssues.take(2)
+            .joinToString(" ")
+            .ifBlank { primaryTopic }
+            .let { "$it English Welsh case law commentary" }
+            .trim()
+            .take(220)
+
+        val commentaryDeferred = if (config.sourceToggles.openAccessCommentary && commentaryQuery.isNotBlank()) {
+            queriesExecuted += "UK Commentary: $commentaryQuery"
+            async(Dispatchers.IO) {
+                executeTavilySearch(
+                    apiKey = tavilyApiKey,
+                    query = commentaryQuery,
+                    includeDomains = listOf(
+                        "bailii.org",
+                        "caselaw.nationalarchives.gov.uk",
+                        "legislation.gov.uk",
+                        "ukscblog.com",
+                        "lawcom.gov.uk"
+                    ),
+                    sweepSource = "UK Web Grounding (Tavily Free)",
+                    maxResults = 5
+                )
+            }
+        } else {
+            async { emptyList() }
+        }
+
+        val combined = (bailiiDeferred.await() + commentaryDeferred.await())
+            .distinctBy { it.url.ifBlank { it.title.lowercase() } }
+            .take(10)
+        combined to queriesExecuted
+    }
+
+    private fun executeTavilySearch(
+        apiKey: String,
+        query: String,
+        includeDomains: List<String>,
+        sweepSource: String,
+        maxResults: Int
+    ): List<FederatedFeedEntry> {
+        return try {
+            val payload = JSONObject().apply {
+                put("query", query)
+                put("search_depth", "basic")
+                put("max_results", maxResults)
+                put("include_answer", false)
+                put("include_raw_content", false)
+                put("include_domains", JSONArray(includeDomains))
+            }
+            val request = Request.Builder()
+                .url("https://api.tavily.com/search")
+                .header("Content-Type", "application/json")
+                .header("Authorization", "Bearer $apiKey")
+                .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    Log.w(TAG, "Tavily search HTTP ${response.code}: ${raw.take(140)}")
+                    emptyList()
+                } else {
+                    parseTavilyResponseJson(raw, sweepSource)
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Tavily search failed: ${e.message}")
+            emptyList()
+        }
+    }
+
+    internal fun parseTavilyResponseJson(
+        jsonBody: String,
+        sweepSource: String
+    ): List<FederatedFeedEntry> {
+        if (jsonBody.isBlank()) return emptyList()
+        return runCatching {
+            val root = JSONObject(jsonBody)
+            val arr = root.optJSONArray("results") ?: return@runCatching emptyList()
+            val out = mutableListOf<FederatedFeedEntry>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val url = if (obj.isNull("url")) "" else obj.optString("url", "").trim()
+                val title = if (obj.isNull("title")) "" else obj.optString("title", "").trim()
+                val content = if (obj.isNull("content")) "" else obj.optString("content", "")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                    .take(360)
+                if (url.isNotBlank() && (title.isNotBlank() || content.isNotBlank())) {
+                    val courtType = when {
+                        url.contains("bailii.org", ignoreCase = true) -> "BAILII Judgment / Resource"
+                        url.contains("caselaw.nationalarchives.gov.uk", ignoreCase = true) -> "TNA Case Law"
+                        url.contains("legislation.gov.uk", ignoreCase = true) -> "UK Legislation"
+                        else -> "UK Legal Commentary"
+                    }
+                    out += FederatedFeedEntry(
+                        sweepSource = sweepSource,
+                        title = title.ifBlank { url },
+                        url = url,
+                        courtOrLegislationType = courtType,
+                        publishedOrUpdated = "",
+                        summary = content
+                    )
+                }
+            }
+            out
+        }.getOrDefault(emptyList())
     }
 
     private fun fetchTnaFeedForQuery(

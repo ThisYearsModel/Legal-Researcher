@@ -412,6 +412,20 @@ textarea:focus, input:focus {
   font-weight: 500;
 }
 
+a.tag-query {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+
+a.tag-query:hover {
+  background: var(--navy-container);
+  border-color: var(--navy);
+  color: var(--navy);
+}
+
 .tabs-bar {
   display: flex;
   flex-wrap: wrap;

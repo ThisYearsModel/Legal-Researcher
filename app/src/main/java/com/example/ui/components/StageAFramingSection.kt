@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Lightbulb
@@ -34,10 +35,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.model.IssueFraming
+import java.net.URLEncoder
 import com.example.model.PipelineStage
 import com.example.ui.theme.BrassContainer
 import com.example.ui.theme.LimitationAlertBg
@@ -272,7 +275,7 @@ fun StageAFramingCard(
                     if (framing.statutorySearchQueries.isNotEmpty() || framing.commonLawSearchQueries.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                text = "4 FEDERATED SEARCH QUERIES GENERATED",
+                                text = "4 FEDERATED SEARCH QUERIES (TAP TO SEARCH BAILII FREE)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -296,12 +299,18 @@ fun StageAFramingCard(
     }
 }
 
+internal fun buildBailiiSearchUrl(query: String): String {
+    val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+    return "https://www.bailii.org/cgi-bin/lucy_search_1.cgi?query=$encoded&method=boolean&sort=rank&results=50&mask_path=ew%2Fcases%20uk%2Fcases"
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun QueryGroupRow(
     badge: String,
     queries: List<String>
 ) {
+    val uriHandler = LocalUriHandler.current
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
             text = badge,
@@ -317,14 +326,42 @@ private fun QueryGroupRow(
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    shape = MaterialTheme.shapes.extraSmall
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clickable { uriHandler.openUri(buildBailiiSearchUrl(q)) }
+                        .testTag("bailii_query_chip")
                 ) {
-                    Text(
-                        text = q,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = q,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Text(
+                            text = "BAILII",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = "Search BAILII for $q",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
                 }
             }
         }

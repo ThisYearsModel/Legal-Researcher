@@ -323,7 +323,8 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         framing: IssueFraming,
         tnaFeedEntries: List<FederatedFeedEntry>,
         legislationFeedEntries: List<FederatedFeedEntry>,
-        citedAuthoritiesInTna: List<String> = emptyList()
+        citedAuthoritiesInTna: List<String> = emptyList(),
+        bailiiWebGroundingEntries: List<FederatedFeedEntry> = emptyList()
     ): String = buildString {
         appendLine("Execute SWEEP 3 (TNA-First Authority Cascade -> Exhaust TNA -> Trace Cited Cases & Older Precedents on BAILII + Open-Access Commentary) and synthesise the full English & Welsh Legal Research Pack.")
         appendLine()
@@ -364,6 +365,15 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
             legislationFeedEntries.forEachIndexed { idx, entry ->
                 appendLine("${idx + 1}. ${entry.title} | Type: ${entry.courtOrLegislationType} | Date: ${entry.publishedOrUpdated} | URL: ${entry.url}")
                 if (entry.summary.isNotBlank()) appendLine("   Summary: ${entry.summary}")
+            }
+            appendLine()
+        }
+
+        if (bailiiWebGroundingEntries.isNotEmpty()) {
+            appendLine("SWEEP 3 LIVE RESULTS — BAILII & UK LEGAL WEB GROUNDING (TAVILY FREE SEARCH):")
+            bailiiWebGroundingEntries.take(8).forEachIndexed { idx, entry ->
+                appendLine("${idx + 1}. ${entry.title} | Source: ${entry.courtOrLegislationType} | URL: ${entry.url}")
+                if (entry.summary.isNotBlank()) appendLine("   Excerpt: ${entry.summary}")
             }
             appendLine()
         }
@@ -439,7 +449,8 @@ Always lead with the newest binding or persuasive authorities first (TNA 2001–
         localHints: IssueFraming,
         tnaFeedEntries: List<FederatedFeedEntry>,
         legislationFeedEntries: List<FederatedFeedEntry>,
-        citedAuthoritiesInTna: List<String> = emptyList()
+        citedAuthoritiesInTna: List<String> = emptyList(),
+        bailiiWebGroundingEntries: List<FederatedFeedEntry> = emptyList()
     ): String = buildString {
         appendLine("Perform BOTH (A) the FACT-TO-ISSUE SPOTTER inside `framing` AND (B) SWEEP 3 (TNA-first newest authority -> BAILII backward-citation tracing + Open-Access Commentary) + full Research Pack synthesis in ONE JSON response.")
         appendLine()
@@ -454,7 +465,8 @@ Always lead with the newest binding or persuasive authorities first (TNA 2001–
                 framing = localHints,
                 tnaFeedEntries = tnaFeedEntries,
                 legislationFeedEntries = legislationFeedEntries,
-                citedAuthoritiesInTna = citedAuthoritiesInTna
+                citedAuthoritiesInTna = citedAuthoritiesInTna,
+                bailiiWebGroundingEntries = bailiiWebGroundingEntries
             )
         )
         appendLine()
@@ -473,7 +485,8 @@ Always lead with the newest binding or persuasive authorities first (TNA 2001–
         config: WorkspaceConfig,
         tnaFeedEntries: List<FederatedFeedEntry>,
         legislationFeedEntries: List<FederatedFeedEntry>,
-        citedAuthoritiesInTna: List<String> = emptyList()
+        citedAuthoritiesInTna: List<String> = emptyList(),
+        bailiiWebGroundingEntries: List<FederatedFeedEntry> = emptyList()
     ): String = buildString {
         appendLine("Produce a complete English & Welsh Legal Research Pack JSON (including `framing`) for this scenario.")
         appendLine()
@@ -502,6 +515,13 @@ Always lead with the newest binding or persuasive authorities first (TNA 2001–
             appendLine("LEGISLATION.GOV.UK:")
             legislationFeedEntries.take(4).forEachIndexed { idx, e ->
                 appendLine("${idx + 1}. ${e.title} (${e.courtOrLegislationType}) ${e.url}")
+            }
+        }
+        if (bailiiWebGroundingEntries.isNotEmpty()) {
+            appendLine("BAILII & UK LEGAL WEB GROUNDING (TAVILY):")
+            bailiiWebGroundingEntries.take(5).forEachIndexed { idx, e ->
+                appendLine("${idx + 1}. ${e.title} (${e.courtOrLegislationType}) ${e.url}")
+                if (e.summary.isNotBlank()) appendLine("   ${e.summary.take(220)}")
             }
         }
 

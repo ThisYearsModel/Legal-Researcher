@@ -273,7 +273,8 @@ class LegalResearchRepository {
         atomClient.runSweeps1And2(
             framing = framing,
             config = config,
-            corsProxyUrl = byok.corsProxyUrl
+            corsProxyUrl = byok.corsProxyUrl,
+            tavilyApiKey = byok.tavilyApiKey
         )
 
     suspend fun runSingleCallResearch(
@@ -290,14 +291,16 @@ class LegalResearchRepository {
             localHints = localHints,
             tnaFeedEntries = sweepsBundle.tnaEntries,
             legislationFeedEntries = sweepsBundle.legislationEntries,
-            citedAuthoritiesInTna = sweepsBundle.citedAuthoritiesInTna
+            citedAuthoritiesInTna = sweepsBundle.citedAuthoritiesInTna,
+            bailiiWebGroundingEntries = sweepsBundle.bailiiWebGroundingEntries
         )
         val compactPrompt = LegalSystemInstructions.buildCompactSingleCallPrompt(
             query = query,
             config = config,
             tnaFeedEntries = sweepsBundle.tnaEntries,
             legislationFeedEntries = sweepsBundle.legislationEntries,
-            citedAuthoritiesInTna = sweepsBundle.citedAuthoritiesInTna
+            citedAuthoritiesInTna = sweepsBundle.citedAuthoritiesInTna,
+            bailiiWebGroundingEntries = sweepsBundle.bailiiWebGroundingEntries
         )
         return executeResearchPrompt(
             fullPrompt = fullPrompt,
@@ -325,14 +328,16 @@ class LegalResearchRepository {
             framing = framing,
             tnaFeedEntries = sweepsBundle.tnaEntries,
             legislationFeedEntries = sweepsBundle.legislationEntries,
-            citedAuthoritiesInTna = sweepsBundle.citedAuthoritiesInTna
+            citedAuthoritiesInTna = sweepsBundle.citedAuthoritiesInTna,
+            bailiiWebGroundingEntries = sweepsBundle.bailiiWebGroundingEntries
         )
         val compactPrompt = LegalSystemInstructions.buildCompactSingleCallPrompt(
             query = query,
             config = config,
             tnaFeedEntries = sweepsBundle.tnaEntries,
             legislationFeedEntries = sweepsBundle.legislationEntries,
-            citedAuthoritiesInTna = sweepsBundle.citedAuthoritiesInTna
+            citedAuthoritiesInTna = sweepsBundle.citedAuthoritiesInTna,
+            bailiiWebGroundingEntries = sweepsBundle.bailiiWebGroundingEntries
         )
         return executeResearchPrompt(
             fullPrompt = fullPrompt,
@@ -358,8 +363,15 @@ class LegalResearchRepository {
 
     private fun markRouteCooldown(routeId: String, message: String, nowMillis: Long = System.currentTimeMillis()) {
         val lower = message.lowercase()
-        val durationMs = if ("401" in lower || "invalid api key" in lower || "402" in lower || "insufficient credits" in lower) {
-            300_000L
+        val durationMs = if (
+            "401" in lower ||
+            "invalid api key" in lower ||
+            "402" in lower ||
+            "subscription" in lower ||
+            "experiment plan" in lower ||
+            "insufficient credits" in lower
+        ) {
+            900_000L
         } else {
             60_000L
         }
@@ -371,7 +383,7 @@ class LegalResearchRepository {
     private fun shortenFailoverReason(raw: String?): String {
         val cleaned = raw.orEmpty().replace(Regex("\\s+"), " ").trim()
         if (cleaned.isEmpty()) return "request failed"
-        return if (cleaned.length > 90) cleaned.take(90) + "…" else cleaned
+        return if (cleaned.length > 135) cleaned.take(135) + "…" else cleaned
     }
 
     private suspend fun executeResearchPrompt(
@@ -398,6 +410,7 @@ class LegalResearchRepository {
                             apiKey = candidate.apiKey,
                             deepAnalysisPro = config.deepAnalysisPro,
                             enableSearchGrounding = byok.enableGeminiSearchGrounding,
+                            hasTavilyGrounding = byok.hasFreeWebGrounding || sweepsBundle.bailiiWebGroundingEntries.isNotEmpty(),
                             prompt = fullPrompt
                         )
                     } else {
@@ -547,11 +560,13 @@ class LegalResearchRepository {
             .sortedBy { it.lowercase() }
 
         // Merge Feed URLs + Grounding Sources for full transparency
-        val feedGroundingSources = (sweepsBundle.tnaEntries + sweepsBundle.legislationEntries)
+        val feedGroundingSources = (sweepsBundle.tnaEntries + sweepsBundle.legislationEntries + sweepsBundle.bailiiWebGroundingEntries)
             .filter { it.url.startsWith("http", ignoreCase = true) }
             .map { GroundingSource(title = "${it.sweepSource}: ${it.title}", url = it.url) }
         val mergedSources = (inferenceResult.groundingSources + feedGroundingSources)
             .distinctBy { it.url }
+        val mergedQueries = (inferenceResult.webSearchQueries + sweepsBundle.tavilyQueriesExecuted)
+            .distinct()
 
         val baseNotes = json.optCleanString("proceduralAndLimitationNotes", "")
         val combinedNotes = listOfNotNull(
@@ -582,7 +597,7 @@ class LegalResearchRepository {
             oscolaFootnotes = footnotes,
             tableOfCases = tableOfCases,
             tableOfLegislation = tableOfLegislation,
-            webSearchQueriesExecuted = inferenceResult.webSearchQueries,
+            webSearchQueriesExecuted = mergedQueries,
             groundingSources = mergedSources,
             modelUsed = inferenceResult.modelUsed,
             tnaFeedHitsCount = sweepsBundle.tnaEntries.size,
@@ -683,6 +698,7 @@ class LegalResearchRepository {
         apiKey: String,
         deepAnalysisPro: Boolean,
         enableSearchGrounding: Boolean = true,
+        hasTavilyGrounding: Boolean = false,
         prompt: String
     ): GroundedInferenceResult {
         val keyFingerprint = apiKey.trim().takeLast(8)
@@ -717,7 +733,11 @@ class LegalResearchRepository {
         suspend fun invokeFlashWithoutSearch(reasonMsg: String?): GroundedInferenceResult {
             groundingBlockedKeys.add(keyFingerprint)
             val note = reasonMsg?.let {
-                "Note: Live Google Search Grounding was skipped ($it). Authorities were synthesised using your available Gemini tokens + live TNA & legislation.gov.uk feeds; verify older pre-2001 citations independently."
+                if (hasTavilyGrounding) {
+                    "Note: Live Google Search Grounding was skipped ($it). Authorities were grounded using your Free Tavily BAILII & UK legal web search (no-card free tier) + live TNA & legislation.gov.uk feeds."
+                } else {
+                    "Note: Live Google Search Grounding was skipped ($it). Authorities were synthesised using your available Gemini tokens + live TNA & legislation.gov.uk feeds; verify older pre-2001 citations independently."
+                }
             }
             return withTimeout(FALLBACK_TIMEOUT_MS) {
                 invokeByok(

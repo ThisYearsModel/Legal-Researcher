@@ -156,8 +156,11 @@ data class ByokSettings(
     val groqApiKey: String = "",
     val githubModelsToken: String = "",
     val openAiPaidKey: String = "",
-    val anthropicApiKey: String = ""
+    val anthropicApiKey: String = "",
+    val tavilyApiKey: String = ""
 ) {
+    val hasFreeWebGrounding: Boolean
+        get() = tavilyApiKey.isNotBlank()
     val isByokActive: Boolean
         get() = provider == AiEngineProvider.GEMINI && apiKey.isNotBlank()
 

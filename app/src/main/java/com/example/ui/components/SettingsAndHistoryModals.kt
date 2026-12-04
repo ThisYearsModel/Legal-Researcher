@@ -98,6 +98,7 @@ fun ByokSettingsDialog(
     var githubModelsToken by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.githubModelsToken) }
     var openAiPaidKey by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.openAiPaidKey) }
     var anthropicApiKey by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.anthropicApiKey) }
+    var tavilyApiKey by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.tavilyApiKey) }
     var showVaultTab by rememberSaveable { mutableStateOf(false) }
     var showKey by rememberSaveable { mutableStateOf(false) }
     var discoveredModels by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -121,7 +122,8 @@ fun ByokSettingsDialog(
         groqApiKey = groqApiKey.trim(),
         githubModelsToken = githubModelsToken.trim(),
         openAiPaidKey = openAiPaidKey.trim(),
-        anthropicApiKey = anthropicApiKey.trim()
+        anthropicApiKey = anthropicApiKey.trim(),
+        tavilyApiKey = tavilyApiKey.trim()
     )
     val draftChain = draftSettings.buildEfficiencyFailoverChain()
 
@@ -287,7 +289,7 @@ fun ByokSettingsDialog(
                         testTag = "vault_gemini_key_input"
                     )
                     VaultSecretField(
-                        label = "2. Mistral AI Key (mistral-small-latest Free Tier)",
+                        label = "2. Mistral AI Key (Requires free Experiment plan in Billing)",
                         value = mistralApiKey,
                         placeholder = "console.mistral.ai key",
                         showKey = showKey,
@@ -295,7 +297,7 @@ fun ByokSettingsDialog(
                         testTag = "vault_mistral_key_input"
                     )
                     VaultSecretField(
-                        label = "3. OpenRouter Key (openrouter/free Router)",
+                        label = "3. OpenRouter Key (openrouter/free + live :free fallback)",
                         value = openRouterApiKey,
                         placeholder = "sk-or-v1-...",
                         showKey = showKey,
@@ -431,7 +433,7 @@ fun ByokSettingsDialog(
                                     color = MaterialTheme.colorScheme.primary
                                 )
                                 Text(
-                                    text = "Turn off on free AI Studio keys if Google Search Grounding reports separate 429 quota limits while text tokens are available.",
+                                    text = "Turn off on free AI Studio keys if Google Search Grounding reports separate 429 quota limits while text tokens are available. Use Free Tavily Grounding below for zero-charge BAILII search.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -707,6 +709,67 @@ fun ByokSettingsDialog(
                 }
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                Surface(
+                    color = StrongAuthorityBg,
+                    border = BorderStroke(1.dp, StrongAuthorityBorder),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Free BAILII & Web Grounding (Never Charged)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = StrongAuthorityFg
+                        )
+                        Text(
+                            text = "• Tavily (No Card Required): Get a free key at app.tavily.com (1,000 searches/month — hard-stops instead of charging). Grounds bailii.org, TNA, legislation.gov.uk & ukscblog.com for Gemini, OpenRouter, Mistral, Cerebras, Groq & Claude.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = StrongAuthorityFg
+                        )
+                        Text(
+                            text = "• Google Search Grounding Safety: Google's 5,000/mo free grounding tier requires a linked Cloud Billing account, and Budget Alerts only notify. To never be charged by Google, leave billing unlinked (use Tavily + BAILII query chips) or set hard daily quota caps in Google Cloud Quotas (Generative Language API).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = StrongAuthorityFg
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = tavilyApiKey,
+                    onValueChange = { tavilyApiKey = it },
+                    label = { Text("Tavily Free Grounding Key (BAILII + UK Law)") },
+                    placeholder = { Text("tvly-...") },
+                    singleLine = true,
+                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        Row {
+                            IconButton(onClick = { showKey = !showKey }) {
+                                Icon(
+                                    imageVector = if (showKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (showKey) "Hide Tavily key" else "Show Tavily key"
+                                )
+                            }
+                            if (tavilyApiKey.isNotEmpty()) {
+                                IconButton(onClick = { tavilyApiKey = "" }) {
+                                    Icon(
+                                        imageVector = Icons.Default.Clear,
+                                        contentDescription = "Clear Tavily key"
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    supportingText = {
+                        Text("Optional · 1,000 free searches/mo at app.tavily.com (no credit card).")
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("tavily_api_key_input")
+                )
 
                 OutlinedTextField(
                     value = proxyUrl,

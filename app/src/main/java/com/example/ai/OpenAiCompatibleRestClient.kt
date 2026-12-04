@@ -2,26 +2,36 @@ package com.example.ai
 
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import java.io.EOFException
 import java.io.IOException
+import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 
 private const val TAG = "OpenAiCompatClient"
 
 class OpenAiCompatibleRestClient {
 
     private val httpClient = OkHttpClient.Builder()
+        .protocols(listOf(Protocol.HTTP_1_1))
+        .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+        .retryOnConnectionFailure(true)
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
+        .readTimeout(95, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
-        .callTimeout(150, TimeUnit.SECONDS)
+        .callTimeout(120, TimeUnit.SECONDS)
         .build()
 
     data class OpenAiCompatResponse(
@@ -56,13 +66,15 @@ class OpenAiCompatibleRestClient {
         val isGroq = baseUrl.contains("groq.com", ignoreCase = true)
         val openAiMaxTokens = when {
             isGroq -> 3200
-            isOpenRouter -> 6000
             else -> 4096
         }
+        val providerPrefix = resolveProviderPrefix(baseUrl, isAnthropic, isOpenRouter)
 
         fun executeCall(targetModel: String, includeResponseFormat: Boolean): Pair<Int, String> {
             val trimmedKey = apiKey.trim()
-            val reqBuilder = Request.Builder().header("Content-Type", "application/json")
+            val reqBuilder = Request.Builder()
+                .header("Content-Type", "application/json")
+                .header("Connection", "close")
 
             val payload = if (isAnthropic) {
                 if (trimmedKey.isEmpty()) {
@@ -115,14 +127,38 @@ class OpenAiCompatibleRestClient {
             }
         }
 
-        fun invokeWithResponseFormatFallback(targetModel: String): Pair<Int, String> {
-            var (code, body) = executeCall(targetModel, includeResponseFormat = !isAnthropic)
+        suspend fun executeCallWithConnectionRetry(
+            targetModel: String,
+            includeResponseFormat: Boolean
+        ): Pair<Int, String> {
+            return try {
+                executeCall(targetModel, includeResponseFormat)
+            } catch (e: IOException) {
+                if (!isTransientConnectionAbort(e)) throw e
+                Log.w(TAG, "$providerPrefix connection aborted on $targetModel (${e.message}); retrying once on fresh socket")
+                delay(450L)
+                try {
+                    executeCall(targetModel, includeResponseFormat)
+                } catch (retryErr: IOException) {
+                    if (isTransientConnectionAbort(retryErr)) {
+                        throw IOException(
+                            "Network connection dropped while waiting for $providerPrefix ($targetModel): ${retryErr.message ?: "connection aborted"}",
+                            retryErr
+                        )
+                    }
+                    throw retryErr
+                }
+            }
+        }
+
+        suspend fun invokeWithResponseFormatFallback(targetModel: String): Pair<Int, String> {
+            var (code, body) = executeCallWithConnectionRetry(targetModel, includeResponseFormat = !isAnthropic)
             val looksLikeModelMissing = body.contains("does not exist", ignoreCase = true) ||
                 body.contains("model_not_found", ignoreCase = true) ||
                 body.contains("not_found_error", ignoreCase = true)
             if (!isAnthropic && (code == 400 || code == 422) && !looksLikeModelMissing) {
                 Log.w(TAG, "Server rejected response_format=json_object (HTTP $code); retrying plain JSON prompt")
-                val retry = executeCall(targetModel, includeResponseFormat = false)
+                val retry = executeCallWithConnectionRetry(targetModel, includeResponseFormat = false)
                 code = retry.first
                 body = retry.second
             }
@@ -130,11 +166,27 @@ class OpenAiCompatibleRestClient {
         }
 
         var activeModel = cleanModel
-        var (code, rawBody) = invokeWithResponseFormatFallback(activeModel)
+        var code = 0
+        var rawBody = ""
+        var initialNetworkError: IOException? = null
 
-        val isModelNotFound = code == 404 ||
-            (code == 400 && (rawBody.contains("does not exist", ignoreCase = true) ||
-                rawBody.contains("model_not_found", ignoreCase = true)))
+        try {
+            val res = invokeWithResponseFormatFallback(activeModel)
+            code = res.first
+            rawBody = res.second
+        } catch (netErr: IOException) {
+            if (isOpenRouter && activeModel.equals("openrouter/free", ignoreCase = true)) {
+                initialNetworkError = netErr
+            } else {
+                throw netErr
+            }
+        }
+
+        val isModelNotFound = initialNetworkError == null && (
+            code == 404 ||
+                (code == 400 && (rawBody.contains("does not exist", ignoreCase = true) ||
+                    rawBody.contains("model_not_found", ignoreCase = true)))
+            )
 
         if (isModelNotFound) {
             val liveModels = runCatching { fetchAvailableModelsInternal(baseUrl, apiKey) }.getOrDefault(emptyList())
@@ -152,7 +204,9 @@ class OpenAiCompatibleRestClient {
             }
         }
 
+        val isOpenRouterRouter = isOpenRouter && activeModel.equals("openrouter/free", ignoreCase = true)
         val (extractedJson, routedModelName) = try {
+            if (initialNetworkError != null) throw initialNetworkError
             extractChatCompletionJson(
                 httpCode = code,
                 body = rawBody,
@@ -160,16 +214,38 @@ class OpenAiCompatibleRestClient {
                 isAnthropic = isAnthropic
             )
         } catch (firstErr: IOException) {
-            val retryableStatus = code !in setOf(401, 402, 403, 413, 429)
-            if (activeModel.equals("openrouter/free", ignoreCase = true) && retryableStatus) {
-                Log.w(TAG, "openrouter/free attempt returned unusable output (${firstErr.message}); retrying once with plain JSON prompt")
-                val retry = executeCall(activeModel, includeResponseFormat = false)
-                extractChatCompletionJson(
-                    httpCode = retry.first,
-                    body = retry.second,
-                    endpoint = endpoint,
-                    isAnthropic = isAnthropic
-                )
+            val canFallbackOpenRouterModel = isOpenRouterRouter && code !in setOf(401, 402, 403)
+            if (canFallbackOpenRouterModel) {
+                val freeFallback = runCatching {
+                    fetchAvailableModelsInternal(baseUrl, apiKey)
+                        .firstOrNull { id ->
+                            id.endsWith(":free", ignoreCase = true) &&
+                                !id.equals("openrouter/free", ignoreCase = true)
+                        }
+                }.getOrNull()
+
+                if (freeFallback != null) {
+                    Log.w(TAG, "openrouter/free failed (${firstErr.message}); switching to concrete free model '$freeFallback'")
+                    val retry = invokeWithResponseFormatFallback(freeFallback)
+                    activeModel = freeFallback
+                    extractChatCompletionJson(
+                        httpCode = retry.first,
+                        body = retry.second,
+                        endpoint = endpoint,
+                        isAnthropic = isAnthropic
+                    )
+                } else if (initialNetworkError == null && code !in setOf(401, 402, 403, 413, 429)) {
+                    Log.w(TAG, "openrouter/free attempt returned unusable output (${firstErr.message}); retrying once with plain JSON prompt")
+                    val retry = executeCallWithConnectionRetry(activeModel, includeResponseFormat = false)
+                    extractChatCompletionJson(
+                        httpCode = retry.first,
+                        body = retry.second,
+                        endpoint = endpoint,
+                        isAnthropic = isAnthropic
+                    )
+                } else {
+                    throw firstErr
+                }
             } else {
                 throw firstErr
             }
@@ -209,20 +285,29 @@ class OpenAiCompatibleRestClient {
             ?: throw IOException("AI server returned an invalid response (HTTP $httpCode).")
 
         val inlineErr = root.optJSONObject("error")
-        if (inlineErr != null) {
-            val msg = inlineErr.optCleanString("message").ifBlank {
-                inlineErr.toString().take(240)
+        val isTopLevelErrorObj = root.optCleanString("object").equals("error", ignoreCase = true)
+        if (inlineErr != null || isTopLevelErrorObj || httpCode !in 200..299) {
+            val msg = when {
+                inlineErr != null -> inlineErr.optCleanString("message").ifBlank {
+                    inlineErr.toString().take(240)
+                }
+                else -> root.optCleanString("message").ifBlank {
+                    body.take(240).ifBlank { "HTTP $httpCode from $endpoint" }
+                }
             }
-            val errCode = inlineErr.optInt("code", httpCode)
+            val errCode = inlineErr?.optInt("code", httpCode) ?: httpCode
+            if (errCode == 402 || "subscription" in msg.lowercase() || "insufficient credits" in msg.lowercase()) {
+                if ("mistral.ai" in endpoint.lowercase()) {
+                    throw IOException(
+                        "Subscription/Experiment plan required (HTTP 402): Activate Mistral's free Experiment tier under Billing at console.mistral.ai (or remove key from Vault)."
+                    )
+                }
+                throw IOException("Account credits or subscription required (HTTP $errCode): $msg")
+            }
             if (errCode == 413 || msg.contains("tokens per minute", ignoreCase = true) || msg.contains("TPM", ignoreCase = true)) {
                 throw IOException("Provider token-per-minute limit reached ($errCode): $msg. Consider switching to OpenAI (ChatGPT), OpenRouter, Mistral, or Anthropic Claude in Settings.")
             }
             throw IOException("API error ($errCode): $msg")
-        }
-
-        if (httpCode !in 200..299) {
-            val detail = body.take(240).ifBlank { "HTTP $httpCode from $endpoint" }
-            throw IOException("API error ($httpCode): $detail")
         }
 
         val resolvedModel = root.optCleanString("model").takeIf { it.isNotBlank() }
@@ -309,20 +394,50 @@ class OpenAiCompatibleRestClient {
         return filtered.sortedBy { id ->
             val lower = id.lowercase()
             when {
-                lower == "openrouter/free" || lower.endsWith(":free") -> 0
-                "gpt-4.1-mini" in lower || "gpt-5-mini" in lower || "gpt-4o-mini" in lower -> 1
-                "claude-sonnet" in lower -> 1
-                "mistral-small" in lower -> 1
-                "gpt-oss-120b" in lower -> 1
-                "claude-haiku" in lower || "gpt-4.1" in lower -> 2
-                "qwen" in lower -> 2
-                "llama-4" in lower || "llama-3.3" in lower -> 3
-                "gpt-oss-20b" in lower -> 4
-                "llama" in lower -> 5
-                "deepseek" in lower || "gemma" in lower || "mistral" in lower -> 6
+                lower.endsWith(":free") && ("llama-3.3-70b" in lower || "mistral-small" in lower || "gemma-3-27b" in lower || "gpt-oss-120b" in lower || "qwen3-next" in lower || "qwen" in lower) -> 0
+                lower.endsWith(":free") && ("deepseek-r1" in lower || "thinking" in lower) -> 2
+                lower == "openrouter/free" || lower.endsWith(":free") -> 1
+                "gpt-4.1-mini" in lower || "gpt-5-mini" in lower || "gpt-4o-mini" in lower -> 2
+                "claude-sonnet" in lower -> 2
+                "mistral-small" in lower -> 2
+                "gpt-oss-120b" in lower -> 2
+                "claude-haiku" in lower || "gpt-4.1" in lower -> 3
+                "qwen" in lower -> 3
+                "llama-4" in lower || "llama-3.3" in lower -> 4
+                "gpt-oss-20b" in lower -> 5
+                "llama" in lower -> 6
+                "deepseek" in lower || "gemma" in lower || "mistral" in lower -> 7
                 else -> 10
             }
         }
+    }
+
+    private fun resolveProviderPrefix(baseUrl: String, isAnthropic: Boolean, isOpenRouter: Boolean): String {
+        val lowerBase = baseUrl.lowercase()
+        return when {
+            isAnthropic -> "Claude"
+            isOpenRouter -> "OpenRouter"
+            "mistral.ai" in lowerBase -> "Mistral"
+            "groq.com" in lowerBase -> "Groq"
+            "cerebras.ai" in lowerBase -> "Cerebras"
+            "models.inference.ai.azure.com" in lowerBase -> "GitHub Models"
+            "api.openai.com" in lowerBase -> "OpenAI"
+            "127.0.0.1" in lowerBase || "localhost" in lowerBase -> "Local AI"
+            else -> "OpenAI-Compat"
+        }
+    }
+
+    internal fun isTransientConnectionAbort(e: Throwable): Boolean {
+        if (e is SocketException || e is EOFException || e is SSLException || e is SocketTimeoutException) {
+            return true
+        }
+        val msg = e.message.orEmpty().lowercase()
+        return "connection abort" in msg ||
+            "software caused" in msg ||
+            "connection reset" in msg ||
+            "broken pipe" in msg ||
+            "unexpected end of stream" in msg ||
+            "timed out" in msg
     }
 
     internal fun isAnthropicEndpoint(rawBaseUrl: String): Boolean =

@@ -25,6 +25,7 @@ import com.example.model.ResearchMode
 import com.example.model.SourceToggles
 import com.example.model.StatuteAuthority
 import com.example.model.WorkspaceConfig
+import com.example.ui.components.buildBailiiSearchUrl
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -34,6 +35,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.IOException
+import java.net.SocketException
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -479,5 +481,112 @@ class ExampleRobolectricTest {
         assertTrue(prompt.contains("CASES CITED INSIDE NEWEST TNA AUTHORITIES (TRACE ON BAILII AFTER EXHAUSTING TNA):"))
         assertTrue(prompt.contains("Brogden v Metropolitan Railway Co (1877) 2 App Cas 666"))
         assertTrue(prompt.contains("EXHAUST TNA -> BAILII BACKWARD-CITATION TRACING"))
+    }
+
+    @Test
+    fun `extractChatCompletionJson turns Mistral top-level 402 error into clear Experiment-plan message`() {
+        val client = OpenAiCompatibleRestClient()
+        val body = """{"object":"error","message":"You need a subscription to access this API.","type":"invalid_request_error","code":null}"""
+        try {
+            client.extractChatCompletionJson(
+                httpCode = 402,
+                body = body,
+                endpoint = "https://api.mistral.ai/v1/chat/completions",
+                isAnthropic = false
+            )
+            fail("Expected IOException for Mistral 402")
+        } catch (expected: IOException) {
+            val msg = expected.message.orEmpty()
+            assertTrue(msg.contains("Experiment tier", ignoreCase = true))
+            assertTrue(msg.contains("console.mistral.ai"))
+            assertTrue(!msg.contains("\"object\":\"error\""))
+        }
+    }
+
+    @Test
+    fun `isTransientConnectionAbort detects SocketException Software caused connection abort`() {
+        val client = OpenAiCompatibleRestClient()
+        assertTrue(client.isTransientConnectionAbort(SocketException("Software caused connection abort")))
+        assertTrue(client.isTransientConnectionAbort(IOException("unexpected end of stream")))
+    }
+
+    @Test
+    fun `filterAndRankChatModels prioritizes fast free models ahead of slow thinking models`() {
+        val client = OpenAiCompatibleRestClient()
+        val ranked = client.filterAndRankChatModels(
+            listOf(
+                "openai/gpt-4.1",
+                "deepseek/deepseek-r1:free",
+                "openrouter/free",
+                "meta-llama/llama-3.3-70b-instruct:free"
+            )
+        )
+        assertEquals("meta-llama/llama-3.3-70b-instruct:free", ranked[0])
+        assertEquals("openrouter/free", ranked[1])
+    }
+
+    @Test
+    fun `parseTavilyResponseJson parses BAILII and commentary hits safely`() {
+        val client = FederatedAtomSearchClient()
+        val json = """
+            {
+              "results": [
+                {
+                  "title": "Felthouse v Bindley [1862] EWHC CP J35",
+                  "url": "https://www.bailii.org/ew/cases/EWHC/CP/1862/J35.html",
+                  "content": "Acceptance cannot be imposed upon an offeree by silence."
+                },
+                {
+                  "title": "Contract Formation Note",
+                  "url": "https://ukscblog.com/note-1",
+                  "content": null
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = client.parseTavilyResponseJson(json, "BAILII (Tavily Free Grounding)")
+        assertEquals(2, parsed.size)
+        assertEquals("BAILII Judgment / Resource", parsed[0].courtOrLegislationType)
+        assertEquals("https://www.bailii.org/ew/cases/EWHC/CP/1862/J35.html", parsed[0].url)
+        assertEquals("UK Legal Commentary", parsed[1].courtOrLegislationType)
+        assertEquals("", parsed[1].summary)
+    }
+
+    @Test
+    fun `buildBailiiSearchUrl creates boolean EW and UK case search URL`() {
+        val url = buildBailiiSearchUrl("acceptance by silence Felthouse")
+        assertTrue(url.startsWith("https://www.bailii.org/cgi-bin/lucy_search_1.cgi?"))
+        assertTrue(url.contains("query=acceptance"))
+        assertTrue(url.contains("mask_path=ew%2Fcases%20uk%2Fcases"))
+    }
+
+    @Test
+    fun `buildSweep3AndSynthesisPrompt includes Tavily BAILII grounding entries when provided`() {
+        val prompt = LegalSystemInstructions.buildSweep3AndSynthesisPrompt(
+            query = "Acceptance by silence",
+            config = WorkspaceConfig(),
+            framing = IssueFraming(
+                chronologicalMaterialFacts = listOf("Offer sent"),
+                legalDoctrinesAndIssues = listOf("Acceptance by silence"),
+                causesOfActionAndProtections = listOf("Contract"),
+                limitationAlerts = emptyList(),
+                statutorySearchQueries = listOf("Consumer Rights Act 2015"),
+                commonLawSearchQueries = listOf("Felthouse v Bindley")
+            ),
+            tnaFeedEntries = emptyList(),
+            legislationFeedEntries = emptyList(),
+            bailiiWebGroundingEntries = listOf(
+                FederatedFeedEntry(
+                    sweepSource = "BAILII (Tavily Free Grounding)",
+                    title = "Brogden v Metropolitan Railway Co (1877)",
+                    url = "https://www.bailii.org/uk/cases/UKHL/1877/1.html",
+                    courtOrLegislationType = "BAILII Judgment / Resource",
+                    publishedOrUpdated = "",
+                    summary = "Acceptance by conduct."
+                )
+            )
+        )
+        assertTrue(prompt.contains("SWEEP 3 LIVE RESULTS — BAILII & UK LEGAL WEB GROUNDING (TAVILY FREE SEARCH):"))
+        assertTrue(prompt.contains("https://www.bailii.org/uk/cases/UKHL/1877/1.html"))
     }
 }

@@ -13,6 +13,7 @@
   const STORAGE_KEY_AUTO_FAILOVER = 'ew_legal_auto_failover';
   const STORAGE_KEY_VAULT = 'ew_legal_key_vault';
   const STORAGE_KEY_GEMINI_GROUNDING = 'ew_legal_gemini_grounding';
+  const STORAGE_KEY_TAVILY = 'ew_legal_tavily_key';
   const DB_NAME = 'ew_legal_research_db';
   const DB_STORE = 'research_packs';
   const FLASH_MODEL = 'gemini-3.5-flash-lite';
@@ -480,6 +481,10 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     return (localStorage.getItem(STORAGE_KEY_PROXY) || '').trim();
   }
 
+  function getTavilyKey() {
+    return (localStorage.getItem(STORAGE_KEY_TAVILY) || '').trim();
+  }
+
   function isAutoFailoverEnabled() {
     const raw = localStorage.getItem(STORAGE_KEY_AUTO_FAILOVER);
     return raw === null ? true : raw === 'true';
@@ -729,8 +734,118 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     }
   }
 
+  function parseTavilyResults(data, sweepSource) {
+    const arr = Array.isArray(data?.results) ? data.results : [];
+    return arr
+      .map((item) => {
+        const url = String(item?.url || '').trim();
+        const title = String(item?.title || '').trim();
+        const summary = String(item?.content || '').replace(/\s+/g, ' ').trim().slice(0, 360);
+        if (!url || (!title && !summary)) return null;
+        const lowerUrl = url.toLowerCase();
+        const courtOrType = lowerUrl.includes('bailii.org')
+          ? 'BAILII Judgment / Resource'
+          : lowerUrl.includes('caselaw.nationalarchives.gov.uk')
+            ? 'TNA Case Law'
+            : lowerUrl.includes('legislation.gov.uk')
+              ? 'UK Legislation'
+              : 'UK Legal Commentary';
+        return {
+          sweepSource,
+          title: title || url,
+          url,
+          courtOrType,
+          published: '',
+          summary
+        };
+      })
+      .filter(Boolean);
+  }
+
+  async function executeTavilySearch({ apiKey, query, includeDomains, sweepSource, maxResults, signal }) {
+    try {
+      const res = await fetch('https://api.tavily.com/search', {
+        method: 'POST',
+        signal,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`
+        },
+        body: JSON.stringify({
+          query,
+          search_depth: 'basic',
+          max_results: maxResults,
+          include_answer: false,
+          include_raw_content: false,
+          include_domains: includeDomains
+        })
+      });
+      if (!res.ok) return [];
+      const data = await res.json().catch(() => ({}));
+      return parseTavilyResults(data, sweepSource);
+    } catch {
+      return [];
+    }
+  }
+
+  async function runTavilyBailiiAndCommentarySearch(framing, config, citedInTna, tavilyKey, signal) {
+    const allQueries = [...(framing.statutorySearchQueries || []), ...(framing.commonLawSearchQueries || [])];
+    const primaryTopic = String(allQueries[0] || '').slice(0, 100);
+    const tavilyQueries = [];
+
+    const bailiiQuery = [citedInTna.slice(0, 2).join(' OR '), primaryTopic]
+      .filter(Boolean)
+      .join(' ')
+      .trim()
+      .slice(0, 240);
+
+    const bailiiPromise = (config.bailiiAndTna && bailiiQuery)
+      ? (() => {
+          tavilyQueries.push(`site:bailii.org ${bailiiQuery}`);
+          return executeTavilySearch({
+            apiKey: tavilyKey,
+            query: bailiiQuery,
+            includeDomains: ['bailii.org'],
+            sweepSource: 'BAILII (Tavily Free Grounding)',
+            maxResults: 6,
+            signal
+          });
+        })()
+      : Promise.resolve([]);
+
+    const commentaryTopic = (framing.legalDoctrinesAndIssues || []).slice(0, 2).join(' ') || primaryTopic;
+    const commentaryQuery = commentaryTopic ? `${commentaryTopic} English Welsh case law commentary`.trim().slice(0, 220) : '';
+    const commentaryPromise = (config.openAccessCommentary && commentaryQuery)
+      ? (() => {
+          tavilyQueries.push(`UK Commentary: ${commentaryQuery}`);
+          return executeTavilySearch({
+            apiKey: tavilyKey,
+            query: commentaryQuery,
+            includeDomains: ['bailii.org', 'caselaw.nationalarchives.gov.uk', 'legislation.gov.uk', 'ukscblog.com', 'lawcom.gov.uk'],
+            sweepSource: 'UK Web Grounding (Tavily Free)',
+            maxResults: 5,
+            signal
+          });
+        })()
+      : Promise.resolve([]);
+
+    const [bHits, cHits] = await Promise.all([bailiiPromise, commentaryPromise]);
+    const seen = new Set();
+    const bailiiWebEntries = [...bHits, ...cHits]
+      .filter((item) => {
+        const k = item.url || item.title.toLowerCase();
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      })
+      .slice(0, 10);
+
+    return { bailiiWebEntries, tavilyQueries };
+  }
+
   async function runSweeps1And2(framing, config, signal) {
     const proxy = getCorsProxy();
+    const tavilyKey = getTavilyKey();
     const queries = [...(framing.statutorySearchQueries || []), ...(framing.commonLawSearchQueries || [])].slice(0, 4);
     const tnaPromise = config.bailiiAndTna
       ? Promise.all(
@@ -791,7 +906,10 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
           (await Promise.all(tnaEntries.slice(0, 2).map((entry) => fetchCitedCasesFromTnaJudgment(entry, proxy, signal)))).flat()
         )).slice(0, 10)
       : [];
-    return { tnaEntries, legislationEntries, citedInTna };
+    const { bailiiWebEntries, tavilyQueries } = tavilyKey
+      ? await runTavilyBailiiAndCommentarySearch(framing, config, citedInTna, tavilyKey, signal)
+      : { bailiiWebEntries: [], tavilyQueries: [] };
+    return { tnaEntries, legislationEntries, citedInTna, bailiiWebEntries, tavilyQueries };
   }
 
   // ---- Gemini REST Call ----
@@ -887,7 +1005,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
 
     const isGroq = baseUrl.toLowerCase().includes('groq.com');
     const isOpenRouter = baseUrl.toLowerCase().includes('openrouter.ai');
-    const openAiMaxTokens = isGroq ? 3200 : (isOpenRouter ? 6000 : 4096);
+    const openAiMaxTokens = isGroq ? 3200 : 4096;
 
     const systemContent = `${COMPACT_SYSTEM_INSTRUCTION}\n\n${jsonSchemaHint}`;
     const sendReq = async (targetModel, useResponseFormat) => {
@@ -939,19 +1057,23 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     };
 
     const parseOpenAiResult = (resp, payloadData) => {
-      if (payloadData?.error) {
-        const errCode = payloadData.error.code || resp.status;
-        const msg = payloadData.error.message || JSON.stringify(payloadData.error).slice(0, 240);
+      const isTopLevelErr = String(payloadData?.object || '').toLowerCase() === 'error';
+      if (payloadData?.error || isTopLevelErr || !resp.ok) {
+        const errCode = payloadData?.error?.code || resp.status;
+        const msg = payloadData?.error?.message || payloadData?.message || (payloadData?.error ? JSON.stringify(payloadData.error).slice(0, 240) : `HTTP ${resp.status} from API`);
+        if (errCode === 402 || /subscription|insufficient credits/i.test(String(msg))) {
+          const friendly = baseUrl.toLowerCase().includes('mistral.ai')
+            ? 'Subscription/Experiment plan required (HTTP 402): Activate Mistral\'s free Experiment tier under Billing at console.mistral.ai (or remove key from Vault).'
+            : `Account credits or subscription required (HTTP ${errCode}): ${msg}`;
+          const err = new Error(friendly);
+          err.httpCode = 402;
+          throw err;
+        }
         if (errCode === 413 || String(msg).toLowerCase().includes('tokens per minute') || String(msg).toLowerCase().includes('tpm')) {
           throw new Error(`Provider token-per-minute limit reached (${errCode}): ${msg}. Try OpenAI (ChatGPT), Anthropic Claude, OpenRouter, or Mistral in Settings.`);
         }
         const err = new Error(`API error (${errCode}): ${msg}`);
         err.httpCode = Number(errCode) || resp.status;
-        throw err;
-      }
-      if (!resp.ok) {
-        const err = new Error(`HTTP ${resp.status} from API`);
-        err.httpCode = resp.status;
         throw err;
       }
       const msgObj = payloadData?.choices?.[0]?.message;
@@ -974,9 +1096,22 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     };
 
     let activeModel = modelName;
-    let { resp: res, bodyData: data } = await invokeWithFormatFallback(activeModel);
-    const errText = String(data?.error?.message || '').toLowerCase();
-    const isModel404 = res.status === 404 || (res.status === 400 && (errText.includes('does not exist') || errText.includes('model_not_found')));
+    let res = null;
+    let data = {};
+    let initialNetErr = null;
+    try {
+      ({ resp: res, bodyData: data } = await invokeWithFormatFallback(activeModel));
+    } catch (netErr) {
+      if (netErr.name === 'AbortError') throw netErr;
+      if (isOpenRouter && String(activeModel || '').trim().toLowerCase() === 'openrouter/free') {
+        initialNetErr = netErr;
+      } else {
+        throw netErr;
+      }
+    }
+
+    const errText = String(data?.error?.message || data?.message || '').toLowerCase();
+    const isModel404 = !initialNetErr && (res.status === 404 || (res.status === 400 && (errText.includes('does not exist') || errText.includes('model_not_found'))));
 
     if (isModel404) {
       const liveModels = await fetchOpenAiModels({ baseUrl: resolveModelsUrl(baseUrl), apiKey, signal }).catch(() => []);
@@ -991,13 +1126,24 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
 
     let extracted;
     try {
+      if (initialNetErr) throw initialNetErr;
       extracted = parseOpenAiResult(res, data);
     } catch (firstErr) {
-      const nonRetryable = [401, 402, 403, 413, 429].includes(res.status) || [401, 402, 403, 413, 429].includes(firstErr?.httpCode);
-      if (String(activeModel || '').trim().toLowerCase() === 'openrouter/free' && !nonRetryable) {
-        const retryResp = await sendReq(activeModel, false);
-        const retryData = await retryResp.json().catch(() => ({}));
-        extracted = parseOpenAiResult(retryResp, retryData);
+      const authOrBilling = [401, 402, 403].includes(res?.status) || [401, 402, 403].includes(firstErr?.httpCode);
+      if (isOpenRouter && String(activeModel || '').trim().toLowerCase() === 'openrouter/free' && !authOrBilling) {
+        const liveModels = await fetchOpenAiModels({ baseUrl: resolveModelsUrl(baseUrl), apiKey, signal }).catch(() => []);
+        const freeFallback = liveModels.find((m) => m.toLowerCase().endsWith(':free') && m.toLowerCase() !== 'openrouter/free');
+        if (freeFallback) {
+          activeModel = freeFallback;
+          const retry = await invokeWithFormatFallback(freeFallback);
+          extracted = parseOpenAiResult(retry.resp, retry.bodyData);
+        } else if (!initialNetErr && ![413, 429].includes(res?.status)) {
+          const retryResp = await sendReq(activeModel, false);
+          const retryData = await retryResp.json().catch(() => ({}));
+          extracted = parseOpenAiResult(retryResp, retryData);
+        } else {
+          throw firstErr;
+        }
       } else {
         throw firstErr;
       }
@@ -1054,12 +1200,14 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       .filter((id) => id && !blocked.some((b) => id.toLowerCase().includes(b)));
     const rank = (id) => {
       const l = id.toLowerCase();
-      if (l === 'openrouter/free' || l.endsWith(':free')) return 0;
-      if (l.includes('gpt-4.1-mini') || l.includes('gpt-5-mini') || l.includes('claude-sonnet') || l.includes('mistral-small') || l.includes('gpt-oss-120b')) return 1;
-      if (l.includes('claude-haiku') || l.includes('gpt-4.1') || l.includes('qwen')) return 2;
-      if (l.includes('llama-4') || l.includes('llama-3.3')) return 3;
-      if (l.includes('gpt-oss-20b')) return 4;
-      if (l.includes('llama')) return 5;
+      if (l.endsWith(':free') && (l.includes('llama-3.3-70b') || l.includes('mistral-small') || l.includes('gemma-3-27b') || l.includes('gpt-oss-120b') || l.includes('qwen'))) return 0;
+      if (l.endsWith(':free') && (l.includes('deepseek-r1') || l.includes('thinking'))) return 2;
+      if (l === 'openrouter/free' || l.endsWith(':free')) return 1;
+      if (l.includes('gpt-4.1-mini') || l.includes('gpt-5-mini') || l.includes('claude-sonnet') || l.includes('mistral-small') || l.includes('gpt-oss-120b')) return 2;
+      if (l.includes('claude-haiku') || l.includes('gpt-4.1') || l.includes('qwen')) return 3;
+      if (l.includes('llama-4') || l.includes('llama-3.3')) return 4;
+      if (l.includes('gpt-oss-20b')) return 5;
+      if (l.includes('llama')) return 6;
       return 10;
     };
     return [...new Set(ids)].sort((a, b) => rank(a) - rank(b));
@@ -1171,6 +1319,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         return `Web Search Grounding was unavailable (HTTP ${httpCode || '?'})`;
       };
 
+      const hasTavilyGrounding = Boolean(sweeps.bailiiWebEntries?.length || getTavilyKey());
       const runGeminiCandidate = async (geminiKey) => {
         const usePro = config.deepAnalysisPro && !sessionProBlocked;
         const targetModel = usePro ? PRO_MODEL : FLASH_MODEL;
@@ -1180,7 +1329,9 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         const invokeFlashWithoutSearch = async (reasonMsg) => {
           sessionGroundingBlocked = true;
           if (reasonMsg) {
-            groundingFallbackNote = `Note: Live Google Search Grounding was skipped (${reasonMsg}). Authorities were synthesised using your available Gemini tokens + live TNA & legislation.gov.uk feeds; verify older pre-2001 citations independently.`;
+            groundingFallbackNote = hasTavilyGrounding
+              ? `Note: Live Google Search Grounding was skipped (${reasonMsg}). Authorities were grounded using your Free Tavily BAILII & UK legal web search (no-card free tier) + live TNA & legislation.gov.uk feeds.`
+              : `Note: Live Google Search Grounding was skipped (${reasonMsg}). Authorities were synthesised using your available Gemini tokens + live TNA & legislation.gov.uk feeds; verify older pre-2001 citations independently.`;
           }
           const fallbackRes = await callGemini({
             apiKey: geminiKey,
@@ -1288,9 +1439,9 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
           break;
         } catch (candErr) {
           if (candErr.name === 'AbortError') throw candErr;
-          const reason = String(candErr.message || 'request failed').replace(/\s+/g, ' ').trim().slice(0, 95);
-          const isAuthOrBilling = [401, 402, 403].includes(candErr.httpCode) || /invalid api key|insufficient credits/i.test(reason);
-          routeCooldowns.set(candidate.id, Date.now() + (isAuthOrBilling ? 300000 : 60000));
+          const reason = String(candErr.message || 'request failed').replace(/\s+/g, ' ').trim().slice(0, 135);
+          const isAuthOrBilling = [401, 402, 403].includes(candErr.httpCode) || /invalid api key|insufficient credits|subscription|experiment plan/i.test(reason);
+          routeCooldowns.set(candidate.id, Date.now() + (isAuthOrBilling ? 900000 : 60000));
           failoverFailures.push(`${candidate.label}: ${reason}`);
         }
       }
@@ -1310,7 +1461,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       const tableOfCases = Array.from(new Set((raw.tableOfCases || []).map((c) => c.trim().replace(/\.$/, '')))).sort((a, b) => stripMarkdown(a).localeCompare(stripMarkdown(b)));
       const tableOfLegislation = Array.from(new Set((raw.tableOfLegislation || []).map((l) => l.trim().replace(/\.$/, '')))).sort();
 
-      const feedSources = [...sweeps.tnaEntries, ...sweeps.legislationEntries]
+      const feedSources = [...sweeps.tnaEntries, ...sweeps.legislationEntries, ...(sweeps.bailiiWebEntries || [])]
         .filter((e) => isSafeHttpUrl(e.url))
         .map((e) => ({ title: `${e.sweepSource}: ${e.title}`, url: e.url }));
       const groundingSources = [];
@@ -1326,6 +1477,8 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         .filter((s) => Boolean(s && s.trim()))
         .join('\n\n');
 
+      const mergedSearchQueries = Array.from(new Set([...(synthRes.webSearchQueries || []), ...(sweeps.tavilyQueries || [])]));
+
       const result = {
         query,
         config,
@@ -1340,7 +1493,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         oscolaFootnotes: footnotes,
         tableOfCases,
         tableOfLegislation,
-        webSearchQueriesExecuted: synthRes.webSearchQueries || [],
+        webSearchQueriesExecuted: mergedSearchQueries,
         groundingSources,
         modelUsed: synthRes.modelUsed,
         tnaFeedHitsCount: sweeps.tnaEntries.length,
@@ -1392,6 +1545,9 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     const legLines = sweeps.legislationEntries.length
       ? sweeps.legislationEntries.map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}) — ${e.url}`).join('\n')
       : 'None returned directly from Atom; check legislation.gov.uk.';
+    const bailiiLines = (sweeps.bailiiWebEntries || []).length
+      ? `\nSWEEP 3 LIVE RESULTS — BAILII & UK LEGAL WEB GROUNDING (TAVILY FREE SEARCH):\n${sweeps.bailiiWebEntries.slice(0, 8).map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}) — ${e.url}${e.summary ? `\n   Excerpt: ${e.summary}` : ''}`).join('\n')}\n`
+      : '';
     const lensBlock = buildSpecialistLensBlock(config, 4500);
 
     return `Perform BOTH (A) the FACT-TO-ISSUE SPOTTER inside \`framing\` AND (B) SWEEP 3 (TNA-First Authority Cascade -> Exhaust TNA -> Trace Cited Cases & Older Precedents on BAILII + Open-Access Commentary) + full Research Pack synthesis in ONE JSON response.
@@ -1408,6 +1564,7 @@ ${tnaLines}
 ${citedLines}
 SWEEP 2 (LEGISLATION.GOV.UK):
 ${legLines}
+${bailiiLines}
 
 MODE: ${config.researchMode} (${config.researchMode === 'LAW_STUDENT' ? 'CLEO/IRAC explicitly weighing initial arguments against counter-arguments led by newest TNA authorities and traced BAILII lineage, plus dissents, policy tensions & academic critique' : 'Executive merits led by newest TNA rulings, CPR & Limitation Act 1980 alerts, distinguishing risks & counter-arguments weighing traced BAILII precedents & skeleton points'})
 JURISDICTION: ${config.jurisdictionScope}
@@ -1432,6 +1589,9 @@ REQUIREMENTS:
     const legLines = sweeps.legislationEntries.length
       ? sweeps.legislationEntries.slice(0, 4).map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}) ${e.url}`).join('\n')
       : 'None returned.';
+    const bailiiLines = (sweeps.bailiiWebEntries || []).length
+      ? `\nBAILII & UK LEGAL WEB GROUNDING (TAVILY):\n${sweeps.bailiiWebEntries.slice(0, 5).map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}) ${e.url}${e.summary ? ` — ${e.summary.slice(0, 200)}` : ''}`).join('\n')}`
+      : '';
     const compactLens = buildSpecialistLensBlock(config, 2000);
     return `Produce a complete English & Welsh Legal Research Pack JSON (including \`framing\`) for this scenario.
 
@@ -1441,7 +1601,7 @@ TOGGLES: cases=${config.bailiiAndTna}, statutes=${config.legislationGovUk}, comm
 TNA CASES (NEWEST FIRST — PRIORITISE FIRST):
 ${tnaLines}${citedLines}
 LEGISLATION.GOV.UK:
-${legLines}
+${legLines}${bailiiLines}
 RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation alerts, 2 statutory queries, 2 common-law queries, 2-3 keywords). If cases=true, lead with newest TNA 2001–present persuasive/binding authorities first; only fall back to BAILII after exhausting TNA or to retrieve earlier precedents cited inside those newer TNA rulings (5-8 authorities total, ranked Tier 1->5 and newest-first within each tier, 1-2 crisp sentences each). Include all cases in oscolaFootnotes ('.') and tableOfCases (no '.').`;
   }
 
@@ -1456,6 +1616,10 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
     el('errorCard').classList.remove('hidden');
   }
 
+  function buildBailiiSearchUrl(query) {
+    return `https://www.bailii.org/cgi-bin/lucy_search_1.cgi?query=${encodeURIComponent(String(query || '').trim())}&method=boolean&sort=rank&results=50&mask_path=ew%2Fcases%20uk%2Fcases`;
+  }
+
   // ---- Renderers (Safe DOM nodes) ----
   function renderIssueSpotter(framing) {
     const body = el('issueSpotterBody');
@@ -1463,7 +1627,7 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
 
     const docCount = (framing.legalDoctrinesAndIssues || []).length;
     const qCount = (framing.statutorySearchQueries || []).length + (framing.commonLawSearchQueries || []).length;
-    el('issueSpotterSubtitle').textContent = `${docCount} doctrines triggered · ${qCount} statutory & common-law queries`;
+    el('issueSpotterSubtitle').textContent = `${docCount} doctrines triggered · ${qCount} BAILII & federated queries`;
 
     if (framing.chronologicalMaterialFacts?.length) {
       const h = document.createElement('h4');
@@ -1479,7 +1643,7 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
       body.appendChild(ol);
     }
 
-    const addTagGroup = (heading, items, cls) => {
+    const addTagGroup = (heading, items, cls, asBailiiLinks = false) => {
       if (!items?.length) return;
       const h = document.createElement('h4');
       h.textContent = heading;
@@ -1487,10 +1651,20 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
       const row = document.createElement('div');
       row.className = 'tag-group';
       items.forEach((item) => {
-        const span = document.createElement('span');
-        span.className = `tag ${cls}`;
-        span.textContent = item;
-        row.appendChild(span);
+        if (asBailiiLinks) {
+          const a = document.createElement('a');
+          a.className = `tag ${cls}`;
+          a.href = buildBailiiSearchUrl(item);
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.textContent = `🔍 ${item} · Search BAILII ↗`;
+          row.appendChild(a);
+        } else {
+          const span = document.createElement('span');
+          span.className = `tag ${cls}`;
+          span.textContent = item;
+          row.appendChild(span);
+        }
       });
       body.appendChild(row);
     };
@@ -1498,8 +1672,8 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
     addTagGroup('Legal Doctrines & Issues Triggered', framing.legalDoctrinesAndIssues, 'tag-navy');
     addTagGroup('Causes of Action & Statutory Protections', framing.causesOfActionAndProtections, 'tag-brass');
     addTagGroup('Limitation Act 1980 & CPR Flags', framing.limitationAlerts, 'tag-limitation');
-    addTagGroup('Statutory Phrasing Queries', framing.statutorySearchQueries, 'tag-query');
-    addTagGroup('Classic Common-Law Queries', framing.commonLawSearchQueries, 'tag-query');
+    addTagGroup('Statutory Phrasing Queries (Click for Free BAILII Search)', framing.statutorySearchQueries, 'tag-query', true);
+    addTagGroup('Classic Common-Law Queries (Click for Free BAILII Search)', framing.commonLawSearchQueries, 'tag-query', true);
 
     el('issueSpotterCard').classList.remove('hidden');
   }
@@ -2139,6 +2313,7 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
       el('openAiBaseUrlInput').value = oai.baseUrl;
       el('openAiModelInput').value = oai.model;
       el('openAiApiKeyInput').value = oai.apiKey;
+      el('tavilyApiKeyInput').value = getTavilyKey();
       el('corsProxyInput').value = getCorsProxy();
       updateFailoverPreview();
       el('settingsModalBackdrop').classList.remove('hidden');
@@ -2166,6 +2341,7 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
       localStorage.setItem(STORAGE_KEY_OAI_BASE, el('openAiBaseUrlInput').value.trim());
       localStorage.setItem(STORAGE_KEY_OAI_MODEL, el('openAiModelInput').value.trim());
       localStorage.setItem(STORAGE_KEY_OAI_KEY, el('openAiApiKeyInput').value.trim());
+      localStorage.setItem(STORAGE_KEY_TAVILY, el('tavilyApiKeyInput').value.trim());
       localStorage.setItem(STORAGE_KEY_PROXY, el('corsProxyInput').value.trim());
       sessionGroundingBlocked = false;
       sessionProBlocked = false;
