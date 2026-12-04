@@ -127,18 +127,22 @@ class LegalResearchUnitTest {
     }
 
     @Test
-    fun `openAiClient detects Anthropic Claude endpoints and resolves messages URL`() {
+    fun `openAiClient detects free provider prefixes and ranks NVIDIA NIM and Cloudflare chat models`() {
         val client = OpenAiCompatibleRestClient()
-        assertTrue(client.isAnthropicEndpoint("https://api.anthropic.com/v1"))
-        assertFalse(client.isAnthropicEndpoint("https://api.openai.com/v1"))
-        assertEquals(
-            "https://api.anthropic.com/v1/messages",
-            client.resolveAnthropicMessagesUrl("https://api.anthropic.com/v1")
+        assertEquals("NVIDIA NIM", client.resolveProviderPrefix("https://integrate.api.nvidia.com/v1"))
+        assertEquals("Cloudflare AI", client.resolveProviderPrefix("https://api.cloudflare.com/client/v4/accounts/abc123/ai/v1"))
+        assertEquals("OpenRouter", client.resolveProviderPrefix("https://openrouter.ai/api/v1"))
+        assertEquals("Groq", client.resolveProviderPrefix("https://api.groq.com/openai/v1"))
+        assertEquals("Local AI", client.resolveProviderPrefix("http://127.0.0.1:11434/v1"))
+
+        val ranked = client.filterAndRankChatModels(
+            listOf(
+                "meta/llama-3.1-8b-instruct",
+                "nvidia/llama-3.3-nemotron-super-49b-v1.5",
+                "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+            )
         )
-        assertEquals(
-            "https://api.anthropic.com/v1/models",
-            client.resolveModelsUrl("https://api.anthropic.com/v1/messages")
-        )
+        assertTrue(ranked.first() == "nvidia/llama-3.3-nemotron-super-49b-v1.5" || ranked.first() == "@cf/meta/llama-3.3-70b-instruct-fp8-fast")
     }
 
     @Test

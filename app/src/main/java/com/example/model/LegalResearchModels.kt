@@ -122,8 +122,8 @@ data class WorkspaceConfig(
 }
 
 enum class AiEngineProvider(val displayName: String) {
-    GEMINI("Google Gemini API"),
-    OPENAI_COMPATIBLE("Local AI (Ollama on Phone) / OpenAI-Compatible");
+    GEMINI("Google AI Studio (Gemini)"),
+    OPENAI_COMPATIBLE("Local AI (Ollama) / OpenAI-Compatible");
 
     companion object {
         fun fromStored(value: String?): AiEngineProvider =
@@ -150,17 +150,16 @@ data class ByokSettings(
     val openAiApiKey: String = "",
     val enableGeminiSearchGrounding: Boolean = true,
     val autoFailoverEnabled: Boolean = true,
-    val mistralApiKey: String = "",
     val openRouterApiKey: String = "",
-    val cerebrasApiKey: String = "",
+    val nvidiaNimApiKey: String = "",
+    val cloudflareAccountId: String = "",
+    val cloudflareApiToken: String = "",
     val groqApiKey: String = "",
-    val githubModelsToken: String = "",
-    val openAiPaidKey: String = "",
-    val anthropicApiKey: String = "",
     val tavilyApiKey: String = ""
 ) {
     val hasFreeWebGrounding: Boolean
         get() = tavilyApiKey.isNotBlank()
+
     val isByokActive: Boolean
         get() = provider == AiEngineProvider.GEMINI && apiKey.isNotBlank()
 
@@ -169,17 +168,18 @@ data class ByokSettings(
             openAiBaseUrl.isNotBlank() &&
             openAiModel.isNotBlank()
 
+    val hasCloudflareConfigured: Boolean
+        get() = cloudflareAccountId.isNotBlank() && cloudflareApiToken.isNotBlank()
+
     val configuredVaultCount: Int
         get() = listOf(
             apiKey,
-            mistralApiKey,
             openRouterApiKey,
-            cerebrasApiKey,
-            groqApiKey,
-            githubModelsToken,
-            openAiPaidKey,
-            anthropicApiKey
-        ).count { it.isNotBlank() } + if (isOpenAiCompatibleActive) 1 else 0
+            nvidiaNimApiKey,
+            groqApiKey
+        ).count { it.isNotBlank() } +
+            (if (hasCloudflareConfigured) 1 else 0) +
+            (if (isOpenAiCompatibleActive) 1 else 0)
 
     val hasAnyConfiguredEngine: Boolean
         get() = configuredVaultCount > 0
@@ -219,25 +219,14 @@ data class ByokSettings(
             return rawCandidates
         }
 
-        // Efficiency order: Highest free quota/grounding efficiency -> tightest free limits -> paid credits last
+        // Efficiency order across the 5 free cloud providers (most reliable/generous -> tightest cap)
         addIfPresent(
             FailoverRouteCandidate(
                 id = "gemini",
-                label = "Google Gemini",
+                label = "Google AI Studio",
                 isGemini = true,
                 apiKey = apiKey.trim(),
                 efficiencyRank = 1
-            )
-        )
-        addIfPresent(
-            FailoverRouteCandidate(
-                id = "mistral",
-                label = "Mistral AI",
-                isGemini = false,
-                baseUrl = "https://api.mistral.ai/v1",
-                modelName = "mistral-small-latest",
-                apiKey = mistralApiKey.trim(),
-                efficiencyRank = 2
             )
         )
         addIfPresent(
@@ -248,20 +237,34 @@ data class ByokSettings(
                 baseUrl = "https://openrouter.ai/api/v1",
                 modelName = "openrouter/free",
                 apiKey = openRouterApiKey.trim(),
-                efficiencyRank = 3
+                efficiencyRank = 2
             )
         )
         addIfPresent(
             FailoverRouteCandidate(
-                id = "cerebras",
-                label = "Cerebras",
+                id = "nvidia_nim",
+                label = "NVIDIA NIM",
                 isGemini = false,
-                baseUrl = "https://api.cerebras.ai/v1",
-                modelName = "llama-3.3-70b",
-                apiKey = cerebrasApiKey.trim(),
-                efficiencyRank = 4
+                baseUrl = "https://integrate.api.nvidia.com/v1",
+                modelName = "nvidia/llama-3.3-nemotron-super-49b-v1.5",
+                apiKey = nvidiaNimApiKey.trim(),
+                efficiencyRank = 3
             )
         )
+        if (hasCloudflareConfigured) {
+            val cleanAccountId = cloudflareAccountId.trim()
+            addIfPresent(
+                FailoverRouteCandidate(
+                    id = "cloudflare_ai",
+                    label = "Cloudflare Workers AI",
+                    isGemini = false,
+                    baseUrl = "https://api.cloudflare.com/client/v4/accounts/$cleanAccountId/ai/v1",
+                    modelName = "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+                    apiKey = cloudflareApiToken.trim(),
+                    efficiencyRank = 4
+                )
+            )
+        }
         addIfPresent(
             FailoverRouteCandidate(
                 id = "groq",
@@ -271,39 +274,6 @@ data class ByokSettings(
                 modelName = "openai/gpt-oss-120b",
                 apiKey = groqApiKey.trim(),
                 efficiencyRank = 5
-            )
-        )
-        addIfPresent(
-            FailoverRouteCandidate(
-                id = "github_models",
-                label = "GitHub Models",
-                isGemini = false,
-                baseUrl = "https://models.inference.ai.azure.com",
-                modelName = "gpt-4.1-mini",
-                apiKey = githubModelsToken.trim(),
-                efficiencyRank = 6
-            )
-        )
-        addIfPresent(
-            FailoverRouteCandidate(
-                id = "openai_paid",
-                label = "OpenAI (ChatGPT)",
-                isGemini = false,
-                baseUrl = "https://api.openai.com/v1",
-                modelName = "gpt-4.1-mini",
-                apiKey = openAiPaidKey.trim(),
-                efficiencyRank = 7
-            )
-        )
-        addIfPresent(
-            FailoverRouteCandidate(
-                id = "anthropic_paid",
-                label = "Anthropic Claude",
-                isGemini = false,
-                baseUrl = "https://api.anthropic.com/v1",
-                modelName = "claude-sonnet-5-5",
-                apiKey = anthropicApiKey.trim(),
-                efficiencyRank = 8
             )
         )
 
@@ -318,7 +288,7 @@ data class ByokSettings(
                     baseUrl = openAiBaseUrl.trim(),
                     modelName = openAiModel.trim(),
                     apiKey = openAiApiKey.trim(),
-                    efficiencyRank = 9
+                    efficiencyRank = 6
                 )
             )
         }

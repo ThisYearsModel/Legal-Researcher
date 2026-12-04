@@ -48,11 +48,12 @@ class OpenAiCompatibleRestClient {
     ): OpenAiCompatResponse = withContext(Dispatchers.IO) {
         val cleanModel = modelName.trim()
         if (cleanModel.isEmpty()) {
-            throw IOException("Please specify a Model ID (for example, gpt-4.1-mini, claude-sonnet-5-5, mistral-small-latest, or llama3.1:8b).")
+            throw IOException(
+                "Please specify a Model ID (for example, openrouter/free, nvidia/llama-3.3-nemotron-super-49b-v1.5, @cf/meta/llama-3.3-70b-instruct-fp8-fast, openai/gpt-oss-120b, or llama3.1:8b)."
+            )
         }
 
-        val isAnthropic = isAnthropicEndpoint(baseUrl)
-        val endpoint = if (isAnthropic) resolveAnthropicMessagesUrl(baseUrl) else resolveChatCompletionsUrl(baseUrl)
+        val endpoint = resolveChatCompletionsUrl(baseUrl)
         val systemWithSchema = buildString {
             appendLine(systemInstruction.trim())
             appendLine()
@@ -64,59 +65,37 @@ class OpenAiCompatibleRestClient {
 
         val isOpenRouter = baseUrl.contains("openrouter.ai", ignoreCase = true)
         val isGroq = baseUrl.contains("groq.com", ignoreCase = true)
-        val openAiMaxTokens = when {
-            isGroq -> 3200
-            else -> 4096
-        }
-        val providerPrefix = resolveProviderPrefix(baseUrl, isAnthropic, isOpenRouter)
+        val openAiMaxTokens = if (isGroq) 3200 else 4096
+        val providerPrefix = resolveProviderPrefix(baseUrl)
 
         fun executeCall(targetModel: String, includeResponseFormat: Boolean): Pair<Int, String> {
             val trimmedKey = apiKey.trim()
             val reqBuilder = Request.Builder()
+                .url(endpoint)
                 .header("Content-Type", "application/json")
                 .header("Connection", "close")
 
-            val payload = if (isAnthropic) {
-                if (trimmedKey.isEmpty()) {
-                    throw IOException("Anthropic Claude API requires your API key (sk-ant-...).")
-                }
-                reqBuilder
-                    .url(endpoint)
-                    .header("x-api-key", trimmedKey)
-                    .header("anthropic-version", "2023-06-01")
-                JSONObject().apply {
-                    put("model", targetModel)
-                    put("max_tokens", 4096)
-                    put("temperature", 0.2)
-                    put("system", systemWithSchema)
-                    put(
-                        "messages",
-                        JSONArray().put(JSONObject().put("role", "user").put("content", prompt))
-                    )
-                }
-            } else {
-                reqBuilder.url(endpoint)
-                if (trimmedKey.isNotEmpty()) {
-                    reqBuilder.header("Authorization", "Bearer $trimmedKey")
-                }
-                if (isOpenRouter) {
-                    reqBuilder.header("HTTP-Referer", "https://ewlegal.app")
-                    reqBuilder.header("X-Title", "EW Legal Research")
-                }
-                JSONObject().apply {
-                    put("model", targetModel)
-                    put("temperature", 0.2)
-                    put("max_tokens", openAiMaxTokens)
-                    put(
-                        "messages",
-                        JSONArray().apply {
-                            put(JSONObject().put("role", "system").put("content", systemWithSchema))
-                            put(JSONObject().put("role", "user").put("content", prompt))
-                        }
-                    )
-                    if (includeResponseFormat) {
-                        put("response_format", JSONObject().put("type", "json_object"))
+            if (trimmedKey.isNotEmpty()) {
+                reqBuilder.header("Authorization", "Bearer $trimmedKey")
+            }
+            if (isOpenRouter) {
+                reqBuilder.header("HTTP-Referer", "https://ewlegal.app")
+                reqBuilder.header("X-Title", "EW Legal Research")
+            }
+
+            val payload = JSONObject().apply {
+                put("model", targetModel)
+                put("temperature", 0.2)
+                put("max_tokens", openAiMaxTokens)
+                put(
+                    "messages",
+                    JSONArray().apply {
+                        put(JSONObject().put("role", "system").put("content", systemWithSchema))
+                        put(JSONObject().put("role", "user").put("content", prompt))
                     }
+                )
+                if (includeResponseFormat) {
+                    put("response_format", JSONObject().put("type", "json_object"))
                 }
             }
 
@@ -152,11 +131,11 @@ class OpenAiCompatibleRestClient {
         }
 
         suspend fun invokeWithResponseFormatFallback(targetModel: String): Pair<Int, String> {
-            var (code, body) = executeCallWithConnectionRetry(targetModel, includeResponseFormat = !isAnthropic)
+            var (code, body) = executeCallWithConnectionRetry(targetModel, includeResponseFormat = true)
             val looksLikeModelMissing = body.contains("does not exist", ignoreCase = true) ||
                 body.contains("model_not_found", ignoreCase = true) ||
                 body.contains("not_found_error", ignoreCase = true)
-            if (!isAnthropic && (code == 400 || code == 422) && !looksLikeModelMissing) {
+            if ((code == 400 || code == 422) && !looksLikeModelMissing) {
                 Log.w(TAG, "Server rejected response_format=json_object (HTTP $code); retrying plain JSON prompt")
                 val retry = executeCallWithConnectionRetry(targetModel, includeResponseFormat = false)
                 code = retry.first
@@ -210,8 +189,7 @@ class OpenAiCompatibleRestClient {
             extractChatCompletionJson(
                 httpCode = code,
                 body = rawBody,
-                endpoint = endpoint,
-                isAnthropic = isAnthropic
+                endpoint = endpoint
             )
         } catch (firstErr: IOException) {
             val canFallbackOpenRouterModel = isOpenRouterRouter && code !in setOf(401, 402, 403)
@@ -231,8 +209,7 @@ class OpenAiCompatibleRestClient {
                     extractChatCompletionJson(
                         httpCode = retry.first,
                         body = retry.second,
-                        endpoint = endpoint,
-                        isAnthropic = isAnthropic
+                        endpoint = endpoint
                     )
                 } else if (initialNetworkError == null && code !in setOf(401, 402, 403, 413, 429)) {
                     Log.w(TAG, "openrouter/free attempt returned unusable output (${firstErr.message}); retrying once with plain JSON prompt")
@@ -240,8 +217,7 @@ class OpenAiCompatibleRestClient {
                     extractChatCompletionJson(
                         httpCode = retry.first,
                         body = retry.second,
-                        endpoint = endpoint,
-                        isAnthropic = isAnthropic
+                        endpoint = endpoint
                     )
                 } else {
                     throw firstErr
@@ -251,22 +227,10 @@ class OpenAiCompatibleRestClient {
             }
         }
 
-        val lowerBase = baseUrl.lowercase()
-        val prefix = when {
-            isAnthropic -> "Claude"
-            isOpenRouter -> "OpenRouter"
-            "mistral.ai" in lowerBase -> "Mistral"
-            "groq.com" in lowerBase -> "Groq"
-            "cerebras.ai" in lowerBase -> "Cerebras"
-            "models.inference.ai.azure.com" in lowerBase -> "GitHub Models"
-            "api.openai.com" in lowerBase -> "OpenAI"
-            "127.0.0.1" in lowerBase || "localhost" in lowerBase -> "Local AI"
-            else -> "OpenAI-Compat"
-        }
         val displayModel = routedModelName ?: activeModel
         OpenAiCompatResponse(
             jsonText = extractedJson,
-            modelUsed = "$prefix · $displayModel"
+            modelUsed = "$providerPrefix · $displayModel"
         )
     }
 
@@ -278,59 +242,49 @@ class OpenAiCompatibleRestClient {
     internal fun extractChatCompletionJson(
         httpCode: Int,
         body: String,
-        endpoint: String,
-        isAnthropic: Boolean
+        endpoint: String
     ): Pair<String, String?> {
         val root = parseJsonObjectSafe(body)
             ?: throw IOException("AI server returned an invalid response (HTTP $httpCode).")
 
         val inlineErr = root.optJSONObject("error")
-        val isTopLevelErrorObj = root.optCleanString("object").equals("error", ignoreCase = true)
+        val errorsArr = root.optJSONArray("errors")
+        val isTopLevelErrorObj = root.optCleanString("object").equals("error", ignoreCase = true) ||
+            (errorsArr != null && errorsArr.length() > 0 && root.optBoolean("success", true).not())
         if (inlineErr != null || isTopLevelErrorObj || httpCode !in 200..299) {
+            val cfErrObj = errorsArr?.optJSONObject(0)
             val msg = when {
                 inlineErr != null -> inlineErr.optCleanString("message").ifBlank {
                     inlineErr.toString().take(240)
+                }
+                cfErrObj != null -> cfErrObj.optCleanString("message").ifBlank {
+                    cfErrObj.toString().take(240)
                 }
                 else -> root.optCleanString("message").ifBlank {
                     body.take(240).ifBlank { "HTTP $httpCode from $endpoint" }
                 }
             }
-            val errCode = inlineErr?.optInt("code", httpCode) ?: httpCode
+            val errCode = inlineErr?.optInt("code", httpCode)
+                ?: cfErrObj?.optInt("code", httpCode)
+                ?: httpCode
             if (errCode == 402 || "subscription" in msg.lowercase() || "insufficient credits" in msg.lowercase()) {
-                if ("mistral.ai" in endpoint.lowercase()) {
-                    throw IOException(
-                        "Subscription/Experiment plan required (HTTP 402): Activate Mistral's free Experiment tier under Billing at console.mistral.ai (or remove key from Vault)."
-                    )
-                }
-                throw IOException("Account credits or subscription required (HTTP $errCode): $msg")
+                throw IOException("Account credits or quota required (HTTP $errCode): $msg")
             }
             if (errCode == 413 || msg.contains("tokens per minute", ignoreCase = true) || msg.contains("TPM", ignoreCase = true)) {
-                throw IOException("Provider token-per-minute limit reached ($errCode): $msg. Consider switching to OpenAI (ChatGPT), OpenRouter, Mistral, or Anthropic Claude in Settings.")
+                throw IOException("Provider token-per-minute limit reached ($errCode): $msg. Failover will try Google AI Studio, OpenRouter, NVIDIA NIM, or Cloudflare Workers AI if configured.")
             }
             throw IOException("API error ($errCode): $msg")
         }
 
         val resolvedModel = root.optCleanString("model").takeIf { it.isNotBlank() }
-        val text = if (isAnthropic) {
-            val blocks = root.optJSONArray("content")
-            buildString {
-                if (blocks != null) {
-                    for (i in 0 until blocks.length()) {
-                        val t = blocks.optJSONObject(i)?.optCleanString("text").orEmpty()
-                        if (t.isNotEmpty()) append(t)
-                    }
-                }
-            }
+        val choice0 = root.optJSONArray("choices")?.optJSONObject(0)
+        val msg = choice0?.optJSONObject("message")
+        val primary = msg?.optCleanString("content").orEmpty()
+        val text = if (primary.isNotBlank()) {
+            primary
         } else {
-            val choice0 = root.optJSONArray("choices")?.optJSONObject(0)
-            val msg = choice0?.optJSONObject("message")
-            val primary = msg?.optCleanString("content").orEmpty()
-            if (primary.isNotBlank()) {
-                primary
-            } else {
-                msg?.optCleanString("reasoning").orEmpty()
-                    .ifBlank { msg?.optCleanString("reasoning_content").orEmpty() }
-            }
+            msg?.optCleanString("reasoning").orEmpty()
+                .ifBlank { msg?.optCleanString("reasoning_content").orEmpty() }
         }
 
         val jsonCandidate = extractJsonObjectString(text)
@@ -353,31 +307,37 @@ class OpenAiCompatibleRestClient {
         baseUrl: String,
         apiKey: String
     ): List<String> {
-        val isAnthropic = isAnthropicEndpoint(baseUrl)
         val modelsEndpoint = resolveModelsUrl(baseUrl)
         val reqBuilder = Request.Builder()
             .url(modelsEndpoint)
             .get()
         val trimmedKey = apiKey.trim()
-        if (isAnthropic) {
-            if (trimmedKey.isNotEmpty()) reqBuilder.header("x-api-key", trimmedKey)
-            reqBuilder.header("anthropic-version", "2023-06-01")
-        } else if (trimmedKey.isNotEmpty()) {
+        if (trimmedKey.isNotEmpty()) {
             reqBuilder.header("Authorization", "Bearer $trimmedKey")
         }
         val (code, rawBody) = httpClient.newCall(reqBuilder.build()).execute().use { response ->
             response.code to response.body?.string().orEmpty()
         }
         if (code !in 200..299) {
+            if ("api.cloudflare.com" in baseUrl.lowercase()) {
+                return CLOUDFLARE_FREE_CHAT_MODELS
+            }
             val apiMsg = parseJsonObjectSafe(rawBody)
                 ?.optJSONObject("error")
                 ?.optCleanString("message")
                 .orEmpty()
             throw IOException(apiMsg.ifBlank { "HTTP $code from $modelsEndpoint" })
         }
-        val data = parseJsonObjectSafe(rawBody)?.optJSONArray("data") ?: return emptyList()
-        val rawIds = (0 until data.length()).mapNotNull { i ->
-            data.optJSONObject(i)?.optCleanString("id")?.trim()?.takeIf { it.isNotBlank() }
+        val root = parseJsonObjectSafe(rawBody) ?: return emptyList()
+        val data = root.optJSONArray("data")
+        val rawIds = if (data != null) {
+            (0 until data.length()).mapNotNull { i ->
+                data.optJSONObject(i)?.optCleanString("id")?.trim()?.takeIf { it.isNotBlank() }
+            }
+        } else if ("api.cloudflare.com" in baseUrl.lowercase()) {
+            CLOUDFLARE_FREE_CHAT_MODELS
+        } else {
+            emptyList()
         }
         return filterAndRankChatModels(rawIds)
     }
@@ -397,11 +357,8 @@ class OpenAiCompatibleRestClient {
                 lower.endsWith(":free") && ("llama-3.3-70b" in lower || "mistral-small" in lower || "gemma-3-27b" in lower || "gpt-oss-120b" in lower || "qwen3-next" in lower || "qwen" in lower) -> 0
                 lower.endsWith(":free") && ("deepseek-r1" in lower || "thinking" in lower) -> 2
                 lower == "openrouter/free" || lower.endsWith(":free") -> 1
-                "gpt-4.1-mini" in lower || "gpt-5-mini" in lower || "gpt-4o-mini" in lower -> 2
-                "claude-sonnet" in lower -> 2
-                "mistral-small" in lower -> 2
-                "gpt-oss-120b" in lower -> 2
-                "claude-haiku" in lower || "gpt-4.1" in lower -> 3
+                "nemotron-super-49b" in lower || "@cf/meta/llama-3.3-70b" in lower -> 1
+                "gpt-oss-120b" in lower || "nemotron" in lower -> 2
                 "qwen" in lower -> 3
                 "llama-4" in lower || "llama-3.3" in lower -> 4
                 "gpt-oss-20b" in lower -> 5
@@ -412,16 +369,13 @@ class OpenAiCompatibleRestClient {
         }
     }
 
-    private fun resolveProviderPrefix(baseUrl: String, isAnthropic: Boolean, isOpenRouter: Boolean): String {
+    internal fun resolveProviderPrefix(baseUrl: String): String {
         val lowerBase = baseUrl.lowercase()
         return when {
-            isAnthropic -> "Claude"
-            isOpenRouter -> "OpenRouter"
-            "mistral.ai" in lowerBase -> "Mistral"
+            "openrouter.ai" in lowerBase -> "OpenRouter"
+            "integrate.api.nvidia.com" in lowerBase || "nvidia.com" in lowerBase -> "NVIDIA NIM"
+            "api.cloudflare.com" in lowerBase || "workers.dev" in lowerBase -> "Cloudflare AI"
             "groq.com" in lowerBase -> "Groq"
-            "cerebras.ai" in lowerBase -> "Cerebras"
-            "models.inference.ai.azure.com" in lowerBase -> "GitHub Models"
-            "api.openai.com" in lowerBase -> "OpenAI"
             "127.0.0.1" in lowerBase || "localhost" in lowerBase -> "Local AI"
             else -> "OpenAI-Compat"
         }
@@ -438,23 +392,6 @@ class OpenAiCompatibleRestClient {
             "broken pipe" in msg ||
             "unexpected end of stream" in msg ||
             "timed out" in msg
-    }
-
-    internal fun isAnthropicEndpoint(rawBaseUrl: String): Boolean =
-        rawBaseUrl.contains("anthropic.com", ignoreCase = true)
-
-    internal fun resolveAnthropicMessagesUrl(rawBaseUrl: String): String {
-        val trimmed = rawBaseUrl.trim().trimEnd('/')
-        if (!trimmed.startsWith("http://", ignoreCase = true) &&
-            !trimmed.startsWith("https://", ignoreCase = true)
-        ) {
-            throw IOException("Invalid Base URL '$rawBaseUrl'. It must start with http:// or https://.")
-        }
-        return when {
-            trimmed.endsWith("/messages") -> trimmed
-            trimmed.endsWith("/v1") -> "$trimmed/messages"
-            else -> "$trimmed/v1/messages"
-        }
     }
 
     internal fun resolveChatCompletionsUrl(rawBaseUrl: String): String {
@@ -478,11 +415,7 @@ class OpenAiCompatibleRestClient {
         ) {
             throw IOException("Invalid Base URL '$rawBaseUrl'. It must start with http:// or https://.")
         }
-        val withoutEndpoint = when {
-            trimmed.endsWith("/chat/completions") -> trimmed.removeSuffix("/chat/completions")
-            trimmed.endsWith("/messages") -> trimmed.removeSuffix("/messages")
-            else -> trimmed
-        }
+        val withoutEndpoint = trimmed.removeSuffix("/chat/completions")
         return when {
             withoutEndpoint.endsWith("/models") -> withoutEndpoint
             withoutEndpoint.endsWith("/v1") -> "$withoutEndpoint/models"
@@ -501,6 +434,14 @@ class OpenAiCompatibleRestClient {
         } else {
             unfenced
         }
+    }
+
+    companion object {
+        val CLOUDFLARE_FREE_CHAT_MODELS = listOf(
+            "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+            "@cf/qwen/qwen2.5-72b-instruct",
+            "@cf/meta/llama-3.1-8b-instruct-fp8"
+        )
     }
 }
 

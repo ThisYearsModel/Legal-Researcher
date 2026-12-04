@@ -91,13 +91,11 @@ fun ByokSettingsDialog(
         mutableStateOf(currentSettings.enableGeminiSearchGrounding)
     }
     var autoFailoverEnabled by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.autoFailoverEnabled) }
-    var mistralApiKey by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.mistralApiKey) }
     var openRouterApiKey by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.openRouterApiKey) }
-    var cerebrasApiKey by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.cerebrasApiKey) }
+    var nvidiaNimApiKey by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.nvidiaNimApiKey) }
+    var cloudflareAccountId by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.cloudflareAccountId) }
+    var cloudflareApiToken by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.cloudflareApiToken) }
     var groqApiKey by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.groqApiKey) }
-    var githubModelsToken by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.githubModelsToken) }
-    var openAiPaidKey by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.openAiPaidKey) }
-    var anthropicApiKey by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.anthropicApiKey) }
     var tavilyApiKey by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.tavilyApiKey) }
     var showVaultTab by rememberSaveable { mutableStateOf(false) }
     var showKey by rememberSaveable { mutableStateOf(false) }
@@ -116,13 +114,11 @@ fun ByokSettingsDialog(
         openAiApiKey = openAiApiKey.trim(),
         enableGeminiSearchGrounding = enableGeminiSearchGrounding,
         autoFailoverEnabled = autoFailoverEnabled,
-        mistralApiKey = mistralApiKey.trim(),
         openRouterApiKey = openRouterApiKey.trim(),
-        cerebrasApiKey = cerebrasApiKey.trim(),
+        nvidiaNimApiKey = nvidiaNimApiKey.trim(),
+        cloudflareAccountId = cloudflareAccountId.trim(),
+        cloudflareApiToken = cloudflareApiToken.trim(),
         groqApiKey = groqApiKey.trim(),
-        githubModelsToken = githubModelsToken.trim(),
-        openAiPaidKey = openAiPaidKey.trim(),
-        anthropicApiKey = anthropicApiKey.trim(),
         tavilyApiKey = tavilyApiKey.trim()
     )
     val draftChain = draftSettings.buildEfficiencyFailoverChain()
@@ -207,7 +203,7 @@ fun ByokSettingsDialog(
                             showVaultTab = false
                             provider = AiEngineProvider.GEMINI
                         },
-                        label = { Text("Google Gemini API") },
+                        label = { Text("Google AI Studio") },
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("provider_gemini_chip")
@@ -218,7 +214,7 @@ fun ByokSettingsDialog(
                             showVaultTab = false
                             provider = AiEngineProvider.OPENAI_COMPATIBLE
                         },
-                        label = { Text("ChatGPT / Claude / Ollama") },
+                        label = { Text("OpenAI-Compat / Ollama") },
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("provider_local_chip")
@@ -250,12 +246,12 @@ fun ByokSettingsDialog(
                                 color = StrongAuthorityFg
                             )
                             Text(
-                                text = "1. Google Gemini (Free + Grounding) → 2. Mistral (High Free Cap) → 3. OpenRouter (:free) → 4. Cerebras → 5. Groq (Short-Query Cap) → 6. GitHub Models → 7. OpenAI Paid → 8. Claude Paid.",
+                                text = "1. Google AI Studio (Free + Grounding) → 2. OpenRouter (:free) → 3. NVIDIA NIM (Free Prototyping) → 4. Cloudflare Workers AI (10k neurons/day) → 5. Groq (Short-Query Cap).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = StrongAuthorityFg
                             )
                             Text(
-                                text = "When any provider hits quota/429/TPM or times out, the next saved key takes over automatically.",
+                                text = "When any free provider hits quota/429/TPM or times out, the next saved key takes over automatically.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = StrongAuthorityFg
                             )
@@ -281,7 +277,7 @@ fun ByokSettingsDialog(
                     }
 
                     VaultSecretField(
-                        label = "1. Google Gemini API Key (Best: Grounding + Free)",
+                        label = "1. Google AI Studio Key (Best: Grounding + Free)",
                         value = apiKey,
                         placeholder = "AIza...",
                         showKey = showKey,
@@ -289,15 +285,7 @@ fun ByokSettingsDialog(
                         testTag = "vault_gemini_key_input"
                     )
                     VaultSecretField(
-                        label = "2. Mistral AI Key (Requires free Experiment plan in Billing)",
-                        value = mistralApiKey,
-                        placeholder = "console.mistral.ai key",
-                        showKey = showKey,
-                        onValueChange = { mistralApiKey = it },
-                        testTag = "vault_mistral_key_input"
-                    )
-                    VaultSecretField(
-                        label = "3. OpenRouter Key (openrouter/free + live :free fallback)",
+                        label = "2. OpenRouter Free Key (openrouter/free + :free fallback)",
                         value = openRouterApiKey,
                         placeholder = "sk-or-v1-...",
                         showKey = showKey,
@@ -305,12 +293,28 @@ fun ByokSettingsDialog(
                         testTag = "vault_openrouter_key_input"
                     )
                     VaultSecretField(
-                        label = "4. Cerebras Free API Key (llama-3.3-70b)",
-                        value = cerebrasApiKey,
-                        placeholder = "csk-...",
+                        label = "3. NVIDIA NIM Free Key (build.nvidia.com)",
+                        value = nvidiaNimApiKey,
+                        placeholder = "nvapi-...",
                         showKey = showKey,
-                        onValueChange = { cerebrasApiKey = it },
-                        testTag = "vault_cerebras_key_input"
+                        onValueChange = { nvidiaNimApiKey = it },
+                        testTag = "vault_nvidia_key_input"
+                    )
+                    VaultSecretField(
+                        label = "4a. Cloudflare Account ID (Workers AI URL)",
+                        value = cloudflareAccountId,
+                        placeholder = "32-char Cloudflare Account ID",
+                        showKey = true,
+                        onValueChange = { cloudflareAccountId = it },
+                        testTag = "vault_cloudflare_account_input"
+                    )
+                    VaultSecretField(
+                        label = "4b. Cloudflare Workers AI Token (10k neurons/day free)",
+                        value = cloudflareApiToken,
+                        placeholder = "Cloudflare API Token (Workers AI Read/Run)",
+                        showKey = showKey,
+                        onValueChange = { cloudflareApiToken = it },
+                        testTag = "vault_cloudflare_token_input"
                     )
                     VaultSecretField(
                         label = "5. Groq Cloud Key (Short-Query Fast Backup)",
@@ -319,30 +323,6 @@ fun ByokSettingsDialog(
                         showKey = showKey,
                         onValueChange = { groqApiKey = it },
                         testTag = "vault_groq_key_input"
-                    )
-                    VaultSecretField(
-                        label = "6. GitHub Models PAT (Free Prototyping Backup)",
-                        value = githubModelsToken,
-                        placeholder = "github_pat_...",
-                        showKey = showKey,
-                        onValueChange = { githubModelsToken = it },
-                        testTag = "vault_github_key_input"
-                    )
-                    VaultSecretField(
-                        label = "7. OpenAI Paid Key (Last-Resort ChatGPT)",
-                        value = openAiPaidKey,
-                        placeholder = "sk-...",
-                        showKey = showKey,
-                        onValueChange = { openAiPaidKey = it },
-                        testTag = "vault_openai_paid_key_input"
-                    )
-                    VaultSecretField(
-                        label = "8. Anthropic Paid Key (Last-Resort Claude)",
-                        value = anthropicApiKey,
-                        placeholder = "sk-ant-...",
-                        showKey = showKey,
-                        onValueChange = { anthropicApiKey = it },
-                        testTag = "vault_anthropic_paid_key_input"
                     )
                 } else if (provider == AiEngineProvider.GEMINI) {
                     Surface(
@@ -378,7 +358,7 @@ fun ByokSettingsDialog(
                     }
 
                     Text(
-                        text = "Leave blank to use Firebase AI Logic if configured, or switch to ChatGPT / Claude / Ollama when Gemini runs out of quota.",
+                        text = "Leave blank to use Firebase AI Logic if configured, or add OpenRouter, NVIDIA NIM, Cloudflare Workers AI, or Groq keys in Failover Vault.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -458,22 +438,17 @@ fun ByokSettingsDialog(
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
-                                text = "Alternative Cloud & Local AI Engines",
+                                text = "Free Cloud & Local AI Engines",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = StrongAuthorityFg
                             )
                             Text(
-                                text = "• Best Reliability: OpenAI (ChatGPT gpt-4.1-mini), Anthropic Claude (claude-sonnet-5-5), or OpenRouter (access Claude, ChatGPT & free models with 1 key).",
+                                text = "• Free Cloud Tiers: OpenRouter (:free models), NVIDIA NIM (build.nvidia.com free prototyping), Cloudflare Workers AI (10,000 free neurons/day), and Groq Cloud (fast short-query cap).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = StrongAuthorityFg
                             )
                             Text(
-                                text = "• Generous Free Cloud Tier: Mistral AI (mistral-small-latest) or OpenRouter ':free' models avoid Groq's tight per-minute token caps.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = StrongAuthorityFg
-                            )
-                            Text(
-                                text = "• Unlimited Offline: Local Ollama on port 11434 with blank API Key.",
+                                text = "• Unlimited Offline: Local Ollama on port 11434 or LM Studio with blank API Key.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = StrongAuthorityFg
                             )
@@ -486,51 +461,40 @@ fun ByokSettingsDialog(
                     ) {
                         AssistChip(
                             onClick = {
-                                openAiBaseUrl = "https://api.openai.com/v1"
-                                openAiModel = "gpt-4.1-mini"
-                                discoveredModels = emptyList()
-                                fetchModelsError = null
-                            },
-                            label = { Text("ChatGPT (OpenAI)") },
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("preset_openai_chatgpt")
-                        )
-                        AssistChip(
-                            onClick = {
-                                openAiBaseUrl = "https://api.anthropic.com/v1"
-                                openAiModel = "claude-sonnet-5-5"
-                                discoveredModels = emptyList()
-                                fetchModelsError = null
-                            },
-                            label = { Text("Claude (Anthropic)") },
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("preset_anthropic_claude")
-                        )
-                        AssistChip(
-                            onClick = {
                                 openAiBaseUrl = "https://openrouter.ai/api/v1"
                                 openAiModel = "openrouter/free"
                                 discoveredModels = emptyList()
                                 fetchModelsError = null
                             },
-                            label = { Text("OpenRouter (Free/All)") },
+                            label = { Text("OpenRouter Free") },
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .testTag("preset_openrouter")
                         )
                         AssistChip(
                             onClick = {
-                                openAiBaseUrl = "https://api.mistral.ai/v1"
-                                openAiModel = "mistral-small-latest"
+                                openAiBaseUrl = "https://integrate.api.nvidia.com/v1"
+                                openAiModel = "nvidia/llama-3.3-nemotron-super-49b-v1.5"
                                 discoveredModels = emptyList()
                                 fetchModelsError = null
                             },
-                            label = { Text("Mistral (Free Tier)") },
+                            label = { Text("NVIDIA NIM") },
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
-                                .testTag("preset_mistral")
+                                .testTag("preset_nvidia_nim")
+                        )
+                        AssistChip(
+                            onClick = {
+                                val acct = cloudflareAccountId.trim().ifBlank { "<ACCOUNT_ID>" }
+                                openAiBaseUrl = "https://api.cloudflare.com/client/v4/accounts/$acct/ai/v1"
+                                openAiModel = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+                                discoveredModels = emptyList()
+                                fetchModelsError = null
+                            },
+                            label = { Text("Cloudflare AI") },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("preset_cloudflare_ai")
                         )
                         AssistChip(
                             onClick = {
@@ -547,7 +511,7 @@ fun ByokSettingsDialog(
                         AssistChip(
                             onClick = {
                                 openAiBaseUrl = "http://127.0.0.1:11434/v1"
-                                if (openAiModel.isBlank() || openAiModel.contains("gpt") || openAiModel.contains("claude") || openAiModel.contains("mistral")) {
+                                if (openAiModel.isBlank() || openAiModel.contains("/") || openAiModel.startsWith("@cf")) {
                                     openAiModel = "llama3.1:8b"
                                 }
                                 openAiApiKey = ""
@@ -578,11 +542,11 @@ fun ByokSettingsDialog(
                     OutlinedTextField(
                         value = openAiBaseUrl,
                         onValueChange = { openAiBaseUrl = it },
-                        label = { Text("API Base URL (OpenAI / Claude / Ollama)") },
-                        placeholder = { Text("https://api.openai.com/v1") },
+                        label = { Text("OpenAI-Compatible Base URL") },
+                        placeholder = { Text("https://openrouter.ai/api/v1") },
                         singleLine = true,
                         supportingText = {
-                            Text("Supports OpenAI, Anthropic Claude, OpenRouter, Mistral, Groq & localhost Ollama.")
+                            Text("Supports OpenRouter, NVIDIA NIM, Cloudflare Workers AI, Groq & localhost Ollama.")
                         },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -726,7 +690,7 @@ fun ByokSettingsDialog(
                             color = StrongAuthorityFg
                         )
                         Text(
-                            text = "• Tavily (No Card Required): Get a free key at app.tavily.com (1,000 searches/month — hard-stops instead of charging). Grounds bailii.org, TNA, legislation.gov.uk & ukscblog.com for Gemini, OpenRouter, Mistral, Cerebras, Groq & Claude.",
+                            text = "• Tavily (No Card Required): Get a free key at app.tavily.com (1,000 searches/month — hard-stops instead of charging). Grounds bailii.org, TNA, legislation.gov.uk & ukscblog.com for Google AI Studio, OpenRouter, NVIDIA NIM, Cloudflare Workers AI & Groq.",
                             style = MaterialTheme.typography.bodySmall,
                             color = StrongAuthorityFg
                         )

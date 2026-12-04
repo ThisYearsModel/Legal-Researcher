@@ -499,16 +499,14 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     try {
       const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY_VAULT) || '{}');
       return {
-        mistral: String(parsed.mistral || '').trim(),
         openrouter: String(parsed.openrouter || '').trim(),
-        cerebras: String(parsed.cerebras || '').trim(),
-        groq: String(parsed.groq || '').trim(),
-        github: String(parsed.github || '').trim(),
-        openai: String(parsed.openai || '').trim(),
-        anthropic: String(parsed.anthropic || '').trim()
+        nvidia: String(parsed.nvidia || '').trim(),
+        cloudflareAccountId: String(parsed.cloudflareAccountId || '').trim(),
+        cloudflareToken: String(parsed.cloudflareToken || '').trim(),
+        groq: String(parsed.groq || '').trim()
       };
     } catch {
-      return { mistral: '', openrouter: '', cerebras: '', groq: '', github: '', openai: '', anthropic: '' };
+      return { openrouter: '', nvidia: '', cloudflareAccountId: '', cloudflareToken: '', groq: '' };
     }
   }
 
@@ -544,14 +542,20 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
 
     if (!autoFailover && list.length > 0) return list;
 
-    addCandidate({ id: 'gemini', label: 'Google Gemini', isGemini: true, apiKey: geminiKey });
-    addCandidate({ id: 'mistral', label: 'Mistral AI', isGemini: false, baseUrl: 'https://api.mistral.ai/v1', modelName: 'mistral-small-latest', apiKey: vault.mistral });
+    addCandidate({ id: 'gemini', label: 'Google AI Studio', isGemini: true, apiKey: geminiKey });
     addCandidate({ id: 'openrouter', label: 'OpenRouter Free', isGemini: false, baseUrl: 'https://openrouter.ai/api/v1', modelName: 'openrouter/free', apiKey: vault.openrouter });
-    addCandidate({ id: 'cerebras', label: 'Cerebras', isGemini: false, baseUrl: 'https://api.cerebras.ai/v1', modelName: 'llama-3.3-70b', apiKey: vault.cerebras });
+    addCandidate({ id: 'nvidia_nim', label: 'NVIDIA NIM', isGemini: false, baseUrl: 'https://integrate.api.nvidia.com/v1', modelName: 'nvidia/llama-3.3-nemotron-super-49b-v1.5', apiKey: vault.nvidia });
+    if (vault.cloudflareAccountId && vault.cloudflareToken) {
+      addCandidate({
+        id: 'cloudflare_ai',
+        label: 'Cloudflare Workers AI',
+        isGemini: false,
+        baseUrl: `https://api.cloudflare.com/client/v4/accounts/${vault.cloudflareAccountId.trim()}/ai/v1`,
+        modelName: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+        apiKey: vault.cloudflareToken
+      });
+    }
     addCandidate({ id: 'groq', label: 'Groq Cloud', isGemini: false, baseUrl: 'https://api.groq.com/openai/v1', modelName: 'openai/gpt-oss-120b', apiKey: vault.groq });
-    addCandidate({ id: 'github_models', label: 'GitHub Models', isGemini: false, baseUrl: 'https://models.inference.ai.azure.com', modelName: 'gpt-4.1-mini', apiKey: vault.github });
-    addCandidate({ id: 'openai_paid', label: 'OpenAI (ChatGPT)', isGemini: false, baseUrl: 'https://api.openai.com/v1', modelName: 'gpt-4.1-mini', apiKey: vault.openai });
-    addCandidate({ id: 'anthropic_paid', label: 'Anthropic Claude', isGemini: false, baseUrl: 'https://api.anthropic.com/v1', modelName: 'claude-sonnet-5-5', apiKey: vault.anthropic });
 
     if (provider !== 'openai_compat' && oai.apiKey && oai.baseUrl && oai.model) {
       addCandidate({
@@ -976,16 +980,31 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
 
   const COMPACT_SYSTEM_INSTRUCTION = `You are an expert English & Welsh legal research assistant strictly enforcing stare decisis (Tier 1 UKSC/UKHL -> Tier 2 EWCA -> Tier 3 EWHC -> Tier 4 UKUT/EAT -> Tier 5 UKPC/Scot/NI/Commonwealth marked PERSUASIVE ONLY) and OSCOLA 4th Edition rules (*Party v Party* [Year] Report; footnotes end with '.', standalone citations & tables do NOT). Always lead with the newest binding or persuasive authorities first (TNA 2001–present, especially recent decisions). Only turn to BAILII/pre-2001 cases after exhausting newer TNA authorities, or to trace earlier precedents cited inside those newer TNA rulings to build complete arguments and counter-arguments without inventing citations or URLs.`;
 
+  const CLOUDFLARE_FREE_CHAT_MODELS = [
+    '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+    '@cf/qwen/qwen2.5-72b-instruct',
+    '@cf/meta/llama-3.1-8b-instruct-fp8'
+  ];
+
+  function isBrowserCorsSensitiveHost(url) {
+    const lower = String(url || '').toLowerCase();
+    return lower.includes('integrate.api.nvidia.com') || lower.includes('api.cloudflare.com');
+  }
+
+  function resolveBrowserAiUrl(targetUrl) {
+    const proxy = getCorsProxy();
+    return (proxy && isBrowserCorsSensitiveHost(targetUrl)) ? applyProxy(targetUrl, proxy) : targetUrl;
+  }
+
   async function callOpenAiCompatible({ baseUrl, modelName, apiKey, prompt, signal }) {
     if (!isSafeHttpUrl(baseUrl)) {
       throw new Error('Invalid API Base URL. Must start with http:// or https://.');
     }
-    const isAnthropic = baseUrl.toLowerCase().includes('anthropic.com');
     const jsonSchemaHint = `OUTPUT FORMAT: Return ONLY a single valid JSON object (no markdown fences) with keys:
 {"framing":{"chronologicalMaterialFacts":[""],"legalDoctrinesAndIssues":[""],"causesOfActionAndProtections":[""],"limitationAlerts":[""],"statutorySearchQueries":["",""],"commonLawSearchQueries":["",""],"statuteTitleKeywords":[""]},"executiveSummary":"","analysisFrameworkLabel":"","analysisSections":[{"heading":"","body":""}],"proceduralAndLimitationNotes":"","cases":[{"caseName":"","oscolaCitation":"*Party v Party* [Year] Report","url":"","tier":1,"tierLabel":"Tier 1: UKSC — Binding","courtName":"","decisionYear":"","authorityStatus":"STRONG_AUTHORITY|CONTEXT_DEPENDENT|CAUTION_VERIFY","currencyExplanation":"","subsequentTreatment":"","materialFacts":"","ratioDecidendi":"","notableObiter":""}],"statutes":[{"title":"","oscolaCitation":"","legislationType":"","inForceStatus":"","relevantProvisions":"","url":""}],"commentary":[{"title":"","oscolaCitation":"","sourceType":"","keyTakeaways":"","url":""}],"oscolaFootnotes":[""],"tableOfCases":[""],"tableOfLegislation":[""]}`;
 
     const resolveModelsUrl = (raw) => {
-      const clean = String(raw || '').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '').replace(/\/messages$/, '');
+      const clean = String(raw || '').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '');
       if (clean.endsWith('/models')) return clean;
       if (clean.endsWith('/v1')) return `${clean}/models`;
       return `${clean}/v1/models`;
@@ -993,63 +1012,57 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
 
     const resolveEndpointUrl = (raw) => {
       const clean = String(raw || '').trim().replace(/\/+$/, '');
-      if (isAnthropic) {
-        if (clean.endsWith('/messages')) return clean;
-        if (clean.endsWith('/v1')) return `${clean}/messages`;
-        return `${clean}/v1/messages`;
-      }
       if (clean.endsWith('/chat/completions')) return clean;
       if (clean.endsWith('/v1')) return `${clean}/chat/completions`;
       return `${clean}/v1/chat/completions`;
     };
 
-    const isGroq = baseUrl.toLowerCase().includes('groq.com');
-    const isOpenRouter = baseUrl.toLowerCase().includes('openrouter.ai');
+    const lowerBase = baseUrl.toLowerCase();
+    const isGroq = lowerBase.includes('groq.com');
+    const isOpenRouter = lowerBase.includes('openrouter.ai');
     const openAiMaxTokens = isGroq ? 3200 : 4096;
 
     const systemContent = `${COMPACT_SYSTEM_INSTRUCTION}\n\n${jsonSchemaHint}`;
     const sendReq = async (targetModel, useResponseFormat) => {
       const headers = { 'Content-Type': 'application/json' };
-      let payload;
-      if (isAnthropic) {
-        if (!apiKey) throw new Error('Anthropic Claude API requires your API key (sk-ant-...).');
-        headers['x-api-key'] = apiKey;
-        headers['anthropic-version'] = '2023-06-01';
-        headers['anthropic-dangerous-direct-browser-access'] = 'true';
-        payload = {
-          model: targetModel,
-          max_tokens: 4096,
-          temperature: 0.2,
-          system: systemContent,
-          messages: [{ role: 'user', content: prompt }]
-        };
-      } else {
-        if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-        payload = {
-          model: targetModel,
-          messages: [
-            { role: 'system', content: systemContent },
-            { role: 'user', content: prompt }
-          ],
-          temperature: 0.2,
-          max_tokens: openAiMaxTokens
-        };
-        if (useResponseFormat) payload.response_format = { type: 'json_object' };
+      if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+      if (isOpenRouter) {
+        headers['HTTP-Referer'] = 'https://ewlegal.app';
+        headers['X-Title'] = 'EW Legal Research';
       }
-      return fetch(resolveEndpointUrl(baseUrl), {
-        method: 'POST',
-        signal,
-        headers,
-        body: JSON.stringify(payload)
-      });
+      const payload = {
+        model: targetModel,
+        messages: [
+          { role: 'system', content: systemContent },
+          { role: 'user', content: prompt }
+        ],
+        temperature: 0.2,
+        max_tokens: openAiMaxTokens
+      };
+      if (useResponseFormat) payload.response_format = { type: 'json_object' };
+      const rawUrl = resolveEndpointUrl(baseUrl);
+      try {
+        return await fetch(resolveBrowserAiUrl(rawUrl), {
+          method: 'POST',
+          signal,
+          headers,
+          body: JSON.stringify(payload)
+        });
+      } catch (err) {
+        if (err.name === 'AbortError') throw err;
+        if (isBrowserCorsSensitiveHost(rawUrl) && !getCorsProxy()) {
+          throw new Error(`Browser CORS blocked direct request to ${rawUrl}. Configure a CORS Proxy URL in Settings (or point Cloudflare to a workers.dev proxy / use the Android app).`);
+        }
+        throw err;
+      }
     };
 
     const invokeWithFormatFallback = async (targetModel) => {
-      let resp = await sendReq(targetModel, !isAnthropic);
+      let resp = await sendReq(targetModel, true);
       let bodyData = await resp.json().catch(() => ({}));
       const msgLower = String(bodyData?.error?.message || '').toLowerCase();
       const missingModel = msgLower.includes('does not exist') || msgLower.includes('model_not_found') || msgLower.includes('not_found_error');
-      if (!isAnthropic && (resp.status === 400 || resp.status === 422) && !missingModel) {
+      if ((resp.status === 400 || resp.status === 422) && !missingModel) {
         resp = await sendReq(targetModel, false);
         bodyData = await resp.json().catch(() => ({}));
       }
@@ -1057,31 +1070,31 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     };
 
     const parseOpenAiResult = (resp, payloadData) => {
-      const isTopLevelErr = String(payloadData?.object || '').toLowerCase() === 'error';
+      const cfErrObj = Array.isArray(payloadData?.errors) ? payloadData.errors[0] : null;
+      const isTopLevelErr = String(payloadData?.object || '').toLowerCase() === 'error' ||
+        Boolean(cfErrObj && payloadData?.success === false);
       if (payloadData?.error || isTopLevelErr || !resp.ok) {
-        const errCode = payloadData?.error?.code || resp.status;
-        const msg = payloadData?.error?.message || payloadData?.message || (payloadData?.error ? JSON.stringify(payloadData.error).slice(0, 240) : `HTTP ${resp.status} from API`);
+        const errCode = payloadData?.error?.code || cfErrObj?.code || resp.status;
+        const msg = payloadData?.error?.message ||
+          cfErrObj?.message ||
+          payloadData?.message ||
+          (payloadData?.error ? JSON.stringify(payloadData.error).slice(0, 240) : `HTTP ${resp.status} from API`);
         if (errCode === 402 || /subscription|insufficient credits/i.test(String(msg))) {
-          const friendly = baseUrl.toLowerCase().includes('mistral.ai')
-            ? 'Subscription/Experiment plan required (HTTP 402): Activate Mistral\'s free Experiment tier under Billing at console.mistral.ai (or remove key from Vault).'
-            : `Account credits or subscription required (HTTP ${errCode}): ${msg}`;
-          const err = new Error(friendly);
+          const err = new Error(`Account credits or quota required (HTTP ${errCode}): ${msg}`);
           err.httpCode = 402;
           throw err;
         }
         if (errCode === 413 || String(msg).toLowerCase().includes('tokens per minute') || String(msg).toLowerCase().includes('tpm')) {
-          throw new Error(`Provider token-per-minute limit reached (${errCode}): ${msg}. Try OpenAI (ChatGPT), Anthropic Claude, OpenRouter, or Mistral in Settings.`);
+          throw new Error(`Provider token-per-minute limit reached (${errCode}): ${msg}. Failover will try Google AI Studio, OpenRouter, NVIDIA NIM, or Cloudflare Workers AI if configured.`);
         }
         const err = new Error(`API error (${errCode}): ${msg}`);
         err.httpCode = Number(errCode) || resp.status;
         throw err;
       }
       const msgObj = payloadData?.choices?.[0]?.message;
-      const content = isAnthropic
-        ? (Array.isArray(payloadData?.content) ? payloadData.content.map((b) => b?.text || '').join('') : '')
-        : ((typeof msgObj?.content === 'string' && msgObj.content.trim())
-            ? msgObj.content
-            : (msgObj?.reasoning || msgObj?.reasoning_content || ''));
+      const content = (typeof msgObj?.content === 'string' && msgObj.content.trim())
+        ? msgObj.content
+        : (msgObj?.reasoning || msgObj?.reasoning_content || '');
       if (!String(content).trim()) {
         throw new Error('Selected model returned empty or null content instead of structured JSON. Try again or click "Load Live Models" to pick a specific model.');
       }
@@ -1149,18 +1162,11 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       }
     }
 
-    const lowerBase = baseUrl.toLowerCase();
-    const tag = isAnthropic ? 'Claude' : (
-      isOpenRouter ? 'OpenRouter' : (
-        lowerBase.includes('mistral.ai') ? 'Mistral' : (
-          lowerBase.includes('groq.com') ? 'Groq' : (
-            lowerBase.includes('cerebras.ai') ? 'Cerebras' : (
-              lowerBase.includes('models.inference.ai.azure.com') ? 'GitHub Models' : (
-                lowerBase.includes('api.openai.com') ? 'OpenAI' : (
-                  (lowerBase.includes('localhost') || lowerBase.includes('127.0.0.1')) ? 'Local AI' : 'OpenAI-Compat'
-                )
-              )
-            )
+    const tag = isOpenRouter ? 'OpenRouter' : (
+      (lowerBase.includes('integrate.api.nvidia.com') || lowerBase.includes('nvidia.com')) ? 'NVIDIA NIM' : (
+        (lowerBase.includes('api.cloudflare.com') || lowerBase.includes('workers.dev')) ? 'Cloudflare AI' : (
+          isGroq ? 'Groq' : (
+            (lowerBase.includes('localhost') || lowerBase.includes('127.0.0.1')) ? 'Local AI' : 'OpenAI-Compat'
           )
         )
       )
@@ -1175,36 +1181,44 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
   }
 
   async function fetchOpenAiModels({ baseUrl, apiKey, signal }) {
-    const clean = String(baseUrl || '').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '').replace(/\/messages$/, '');
+    const clean = String(baseUrl || '').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '');
     if (!isSafeHttpUrl(clean)) {
       throw new Error('Invalid Base URL. Must start with http:// or https://.');
     }
-    const isAnthropic = clean.toLowerCase().includes('anthropic.com');
     const modelsUrl = clean.endsWith('/models') ? clean : (clean.endsWith('/v1') ? `${clean}/models` : `${clean}/v1/models`);
     const headers = {};
-    if (isAnthropic) {
-      if (apiKey) headers['x-api-key'] = apiKey;
-      headers['anthropic-version'] = '2023-06-01';
-      headers['anthropic-dangerous-direct-browser-access'] = 'true';
-    } else if (apiKey) {
-      headers.Authorization = `Bearer ${apiKey}`;
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+    let res;
+    try {
+      res = await fetch(resolveBrowserAiUrl(modelsUrl), { method: 'GET', signal, headers });
+    } catch (err) {
+      if (err.name === 'AbortError') throw err;
+      if (isBrowserCorsSensitiveHost(modelsUrl) && !getCorsProxy()) {
+        if (clean.toLowerCase().includes('api.cloudflare.com')) return CLOUDFLARE_FREE_CHAT_MODELS;
+        throw new Error(`Browser CORS blocked /models request to ${modelsUrl}. Configure a CORS Proxy URL in Settings first.`);
+      }
+      throw err;
     }
-    const res = await fetch(modelsUrl, { method: 'GET', signal, headers });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
+      if (clean.toLowerCase().includes('api.cloudflare.com')) {
+        return CLOUDFLARE_FREE_CHAT_MODELS;
+      }
       throw new Error(data?.error?.message || `HTTP ${res.status} from ${modelsUrl}`);
     }
     const blocked = ['whisper', 'tts', 'prompt-guard', 'safeguard', 'llama-guard', 'embed', 'rerank', 'moderation', 'dall-e', 'transcribe', 'realtime', 'audio'];
-    const ids = (Array.isArray(data?.data) ? data.data : [])
-      .map((item) => String(item?.id || '').trim())
-      .filter((id) => id && !blocked.some((b) => id.toLowerCase().includes(b)));
+    const rawList = Array.isArray(data?.data)
+      ? data.data.map((item) => String(item?.id || '').trim())
+      : (clean.toLowerCase().includes('api.cloudflare.com') ? CLOUDFLARE_FREE_CHAT_MODELS : []);
+    const ids = rawList.filter((id) => id && !blocked.some((b) => id.toLowerCase().includes(b)));
     const rank = (id) => {
       const l = id.toLowerCase();
       if (l.endsWith(':free') && (l.includes('llama-3.3-70b') || l.includes('mistral-small') || l.includes('gemma-3-27b') || l.includes('gpt-oss-120b') || l.includes('qwen'))) return 0;
       if (l.endsWith(':free') && (l.includes('deepseek-r1') || l.includes('thinking'))) return 2;
       if (l === 'openrouter/free' || l.endsWith(':free')) return 1;
-      if (l.includes('gpt-4.1-mini') || l.includes('gpt-5-mini') || l.includes('claude-sonnet') || l.includes('mistral-small') || l.includes('gpt-oss-120b')) return 2;
-      if (l.includes('claude-haiku') || l.includes('gpt-4.1') || l.includes('qwen')) return 3;
+      if (l.includes('nemotron-super-49b') || l.includes('@cf/meta/llama-3.3-70b')) return 1;
+      if (l.includes('gpt-oss-120b') || l.includes('nemotron')) return 2;
+      if (l.includes('qwen')) return 3;
       if (l.includes('llama-4') || l.includes('llama-3.3')) return 4;
       if (l.includes('gpt-oss-20b')) return 5;
       if (l.includes('llama')) return 6;
@@ -2180,13 +2194,11 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
           apiKey: el('openAiApiKeyInput').value
         },
         vault: {
-          mistral: el('vaultMistralKeyInput').value,
           openrouter: el('vaultOpenRouterKeyInput').value,
-          cerebras: el('vaultCerebrasKeyInput').value,
-          groq: el('vaultGroqKeyInput').value,
-          github: el('vaultGithubKeyInput').value,
-          openai: el('vaultOpenAiPaidKeyInput').value,
-          anthropic: el('vaultClaudePaidKeyInput').value
+          nvidia: el('vaultNvidiaKeyInput').value,
+          cloudflareAccountId: el('vaultCloudflareAccountInput').value,
+          cloudflareToken: el('vaultCloudflareTokenInput').value,
+          groq: el('vaultGroqKeyInput').value
         }
       });
       el('failoverOrderPreview').textContent = draftChain.length === 0
@@ -2204,8 +2216,8 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
     });
     [
       'autoFailoverToggle', 'openAiBaseUrlInput', 'openAiModelInput', 'openAiApiKeyInput',
-      'vaultMistralKeyInput', 'vaultOpenRouterKeyInput', 'vaultCerebrasKeyInput',
-      'vaultGroqKeyInput', 'vaultGithubKeyInput', 'vaultOpenAiPaidKeyInput', 'vaultClaudePaidKeyInput'
+      'vaultOpenRouterKeyInput', 'vaultNvidiaKeyInput',
+      'vaultCloudflareAccountInput', 'vaultCloudflareTokenInput', 'vaultGroqKeyInput'
     ].forEach((id) => {
       el(id).addEventListener('input', updateFailoverPreview);
       el(id).addEventListener('change', updateFailoverPreview);
@@ -2215,27 +2227,22 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
       syncProviderVisibility(el('apiProviderSelect').value);
       updateFailoverPreview();
     };
-    el('presetOpenAiBtn').onclick = () => {
-      el('openAiBaseUrlInput').value = 'https://api.openai.com/v1';
-      el('openAiModelInput').value = 'gpt-4.1-mini';
-      el('liveOpenAiModelsRow').innerHTML = '';
-      updateFailoverPreview();
-    };
-    el('presetClaudeBtn').onclick = () => {
-      el('openAiBaseUrlInput').value = 'https://api.anthropic.com/v1';
-      el('openAiModelInput').value = 'claude-sonnet-5-5';
-      el('liveOpenAiModelsRow').innerHTML = '';
-      updateFailoverPreview();
-    };
     el('presetOpenRouterBtn').onclick = () => {
       el('openAiBaseUrlInput').value = 'https://openrouter.ai/api/v1';
       el('openAiModelInput').value = 'openrouter/free';
       el('liveOpenAiModelsRow').innerHTML = '';
       updateFailoverPreview();
     };
-    el('presetMistralBtn').onclick = () => {
-      el('openAiBaseUrlInput').value = 'https://api.mistral.ai/v1';
-      el('openAiModelInput').value = 'mistral-small-latest';
+    el('presetNvidiaBtn').onclick = () => {
+      el('openAiBaseUrlInput').value = 'https://integrate.api.nvidia.com/v1';
+      el('openAiModelInput').value = 'nvidia/llama-3.3-nemotron-super-49b-v1.5';
+      el('liveOpenAiModelsRow').innerHTML = '';
+      updateFailoverPreview();
+    };
+    el('presetCloudflareBtn').onclick = () => {
+      const acct = (el('vaultCloudflareAccountInput').value || '').trim() || '<ACCOUNT_ID>';
+      el('openAiBaseUrlInput').value = `https://api.cloudflare.com/client/v4/accounts/${acct}/ai/v1`;
+      el('openAiModelInput').value = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
       el('liveOpenAiModelsRow').innerHTML = '';
       updateFailoverPreview();
     };
@@ -2303,13 +2310,11 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
       el('geminiGroundingToggle').checked = isGeminiGroundingEnabled();
       el('byokApiKeyInput').value = getByokKey();
       el('vaultGeminiKeyInput').value = getByokKey();
-      el('vaultMistralKeyInput').value = vault.mistral;
       el('vaultOpenRouterKeyInput').value = vault.openrouter;
-      el('vaultCerebrasKeyInput').value = vault.cerebras;
+      el('vaultNvidiaKeyInput').value = vault.nvidia;
+      el('vaultCloudflareAccountInput').value = vault.cloudflareAccountId;
+      el('vaultCloudflareTokenInput').value = vault.cloudflareToken;
       el('vaultGroqKeyInput').value = vault.groq;
-      el('vaultGithubKeyInput').value = vault.github;
-      el('vaultOpenAiPaidKeyInput').value = vault.openai;
-      el('vaultClaudePaidKeyInput').value = vault.anthropic;
       el('openAiBaseUrlInput').value = oai.baseUrl;
       el('openAiModelInput').value = oai.model;
       el('openAiApiKeyInput').value = oai.apiKey;
@@ -2330,13 +2335,11 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
       localStorage.setItem(STORAGE_KEY_GEMINI_GROUNDING, String(el('geminiGroundingToggle').checked));
       localStorage.setItem(STORAGE_KEY_API, el('byokApiKeyInput').value.trim());
       localStorage.setItem(STORAGE_KEY_VAULT, JSON.stringify({
-        mistral: el('vaultMistralKeyInput').value.trim(),
         openrouter: el('vaultOpenRouterKeyInput').value.trim(),
-        cerebras: el('vaultCerebrasKeyInput').value.trim(),
-        groq: el('vaultGroqKeyInput').value.trim(),
-        github: el('vaultGithubKeyInput').value.trim(),
-        openai: el('vaultOpenAiPaidKeyInput').value.trim(),
-        anthropic: el('vaultClaudePaidKeyInput').value.trim()
+        nvidia: el('vaultNvidiaKeyInput').value.trim(),
+        cloudflareAccountId: el('vaultCloudflareAccountInput').value.trim(),
+        cloudflareToken: el('vaultCloudflareTokenInput').value.trim(),
+        groq: el('vaultGroqKeyInput').value.trim()
       }));
       localStorage.setItem(STORAGE_KEY_OAI_BASE, el('openAiBaseUrlInput').value.trim());
       localStorage.setItem(STORAGE_KEY_OAI_MODEL, el('openAiModelInput').value.trim());

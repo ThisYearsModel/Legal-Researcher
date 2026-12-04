@@ -224,18 +224,18 @@
 
         <label class="field-label" for="apiProviderSelect">Primary Engine / Multi-Key Vault</label>
         <select id="apiProviderSelect">
-          <option value="gemini">Google Gemini API (1-Call Quota Saver)</option>
+          <option value="gemini">Google AI Studio (Gemini · 1-Call Quota Saver)</option>
           <option value="openai_compat">Local AI (Ollama / LM Studio — Unlimited) or OpenAI-Compatible API</option>
-          <option value="vault">Multi-Key Failover Vault (Enter All Keys)</option>
+          <option value="vault">Multi-Key Failover Vault (5 Free Providers)</option>
         </select>
 
         <div id="geminiProviderFields" class="provider-fields">
           <div class="instructions-box">
-            <h4>Google Gemini (1-Call Quota-Saver Mode):</h4>
+            <h4>Google AI Studio (1-Call Quota-Saver Mode):</h4>
             <ol>
               <li>Visit <a href="https://aistudio.google.com" target="_blank" rel="noopener noreferrer">aistudio.google.com</a> and click <strong>Get API key → Create API key</strong>.</li>
               <li>Paste your key below. Each research query now uses <strong>only 1 API call</strong> (combined Issue Spotter + Synthesis) and caches results locally in <code>IndexedDB</code>.</li>
-              <li>Switch to <strong>Multi-Key Failover Vault</strong> above to add backup keys (Mistral, OpenRouter, Cerebras, Groq, GitHub, OpenAI, Claude) for seamless failover.</li>
+              <li>Switch to <strong>Multi-Key Failover Vault</strong> above to add backup free keys (OpenRouter, NVIDIA NIM, Cloudflare Workers AI, Groq) for seamless failover.</li>
             </ol>
           </div>
 
@@ -253,30 +253,29 @@
 
         <div id="openAiProviderFields" class="provider-fields hidden">
           <div class="instructions-box">
-            <h4>Alternative Cloud &amp; Local AI (ChatGPT, Claude, OpenRouter, Mistral &amp; Ollama):</h4>
+            <h4>Free Cloud &amp; Local AI Engines (OpenRouter, NVIDIA NIM, Cloudflare AI, Groq &amp; Ollama):</h4>
             <ol>
-              <li><strong>Best Reliability:</strong> Use <strong>OpenAI (ChatGPT)</strong> (<code>gpt-4.1-mini</code>), <strong>Claude (Anthropic)</strong> (<code>claude-sonnet-5-5</code>), or <strong>OpenRouter</strong> (access Claude, ChatGPT &amp; <code>:free</code> models with one key).</li>
-              <li><strong>Generous Free Tier:</strong> <strong>Mistral</strong> (<code>mistral-small-latest</code>) avoids Groq's small tokens-per-minute cap.</li>
+              <li><strong>Free Cloud Tiers:</strong> Use <strong>OpenRouter</strong> (<code>openrouter/free</code>), <strong>NVIDIA NIM</strong> (<code>integrate.api.nvidia.com/v1</code>), <strong>Cloudflare Workers AI</strong> (10,000 neurons/day free), or <strong>Groq Cloud</strong> (fast short-query tier).</li>
+              <li><strong>Browser CORS Note:</strong> OpenRouter, Groq, and local Ollama work directly in the browser. NVIDIA NIM and direct Cloudflare REST calls enforce strict browser CORS — set a <strong>CORS Proxy URL</strong> below (or use your own <code>workers.dev</code> gateway / Android app).</li>
               <li><strong>Unlimited Local:</strong> Start Ollama with <code>OLLAMA_ORIGINS="*" ollama serve</code> (blank API key).</li>
             </ol>
           </div>
 
           <div class="preset-row">
-            <button type="button" class="chip-btn" id="presetOpenAiBtn">ChatGPT (OpenAI)</button>
-            <button type="button" class="chip-btn" id="presetClaudeBtn">Claude (Anthropic)</button>
-            <button type="button" class="chip-btn" id="presetOpenRouterBtn">OpenRouter (All/Free)</button>
-            <button type="button" class="chip-btn" id="presetMistralBtn">Mistral (Free Tier)</button>
+            <button type="button" class="chip-btn" id="presetOpenRouterBtn">OpenRouter Free</button>
+            <button type="button" class="chip-btn" id="presetNvidiaBtn">NVIDIA NIM</button>
+            <button type="button" class="chip-btn" id="presetCloudflareBtn">Cloudflare AI</button>
             <button type="button" class="chip-btn" id="presetGroqBtn">Groq Cloud</button>
             <button type="button" class="chip-btn" id="presetOllamaBtn">Ollama Local</button>
             <button type="button" class="chip-btn" id="presetLmStudioBtn">LM Studio Local</button>
           </div>
 
           <label class="field-label" for="openAiBaseUrlInput">OpenAI-Compatible Base URL</label>
-          <input id="openAiBaseUrlInput" type="url" placeholder="http://localhost:11434/v1" />
+          <input id="openAiBaseUrlInput" type="url" placeholder="https://openrouter.ai/api/v1" />
 
           <label class="field-label" for="openAiModelInput">Model ID</label>
           <div style="display:flex;gap:8px;align-items:center;">
-            <input id="openAiModelInput" type="text" placeholder="openai/gpt-oss-120b or llama3.1:8b" style="flex:1;" />
+            <input id="openAiModelInput" type="text" placeholder="openrouter/free or @cf/meta/llama-3.3-70b-instruct-fp8-fast" style="flex:1;" />
             <button type="button" class="chip-btn" id="loadOpenAiModelsBtn">Load Live Models</button>
           </div>
           <div id="liveOpenAiModelsRow" class="preset-row" style="margin-top:6px;"></div>
@@ -287,39 +286,33 @@
 
         <div id="vaultProviderFields" class="provider-fields hidden">
           <div class="instructions-box">
-            <h4>Efficiency Priority Chain (Free Tiers First → Paid Last):</h4>
-            <p class="muted-small">1. Google Gemini → 2. Mistral AI → 3. OpenRouter (<code>:free</code>) → 4. Cerebras → 5. Groq Cloud → 6. GitHub Models → 7. OpenAI Paid → 8. Anthropic Claude Paid. All keys stay locally in browser <code>localStorage</code>.</p>
+            <h4>Efficiency Priority Chain (5 Free Providers · Most Efficient → Least):</h4>
+            <p class="muted-small">1. Google AI Studio → 2. OpenRouter (<code>:free</code>) → 3. NVIDIA NIM → 4. Cloudflare Workers AI (10k neurons/day) → 5. Groq Cloud (short-query backup). All keys stay locally in browser <code>localStorage</code>.</p>
           </div>
 
-          <label class="field-label" for="vaultGeminiKeyInput">1. Google Gemini API Key (Best: Free + Grounding)</label>
+          <label class="field-label" for="vaultGeminiKeyInput">1. Google AI Studio Key (Best: Free + Grounding)</label>
           <input id="vaultGeminiKeyInput" type="password" placeholder="AIza..." autocomplete="off" />
 
-          <label class="field-label" for="vaultMistralKeyInput">2. Mistral AI Key (Requires free Experiment plan in Billing)</label>
-          <input id="vaultMistralKeyInput" type="password" placeholder="console.mistral.ai key" autocomplete="off" />
-
-          <label class="field-label" for="vaultOpenRouterKeyInput">3. OpenRouter Key (<code>openrouter/free</code> + live <code>:free</code> fallback)</label>
+          <label class="field-label" for="vaultOpenRouterKeyInput">2. OpenRouter Free Key (<code>openrouter/free</code> + live <code>:free</code> fallback)</label>
           <input id="vaultOpenRouterKeyInput" type="password" placeholder="sk-or-v1-..." autocomplete="off" />
 
-          <label class="field-label" for="vaultCerebrasKeyInput">4. Cerebras Free API Key (<code>llama-3.3-70b</code>)</label>
-          <input id="vaultCerebrasKeyInput" type="password" placeholder="csk-..." autocomplete="off" />
+          <label class="field-label" for="vaultNvidiaKeyInput">3. NVIDIA NIM Free Key (<code>build.nvidia.com</code>)</label>
+          <input id="vaultNvidiaKeyInput" type="password" placeholder="nvapi-..." autocomplete="off" />
+
+          <label class="field-label" for="vaultCloudflareAccountInput">4a. Cloudflare Account ID (32-char Dashboard ID)</label>
+          <input id="vaultCloudflareAccountInput" type="text" placeholder="Cloudflare Account ID" autocomplete="off" />
+
+          <label class="field-label" for="vaultCloudflareTokenInput">4b. Cloudflare Workers AI Token (10,000 neurons/day free)</label>
+          <input id="vaultCloudflareTokenInput" type="password" placeholder="Cloudflare API Token (Workers AI Read/Run)" autocomplete="off" />
 
           <label class="field-label" for="vaultGroqKeyInput">5. Groq Cloud Key (Short-Query Fast Backup)</label>
           <input id="vaultGroqKeyInput" type="password" placeholder="gsk_..." autocomplete="off" />
-
-          <label class="field-label" for="vaultGithubKeyInput">6. GitHub Models PAT (Free Prototyping Backup)</label>
-          <input id="vaultGithubKeyInput" type="password" placeholder="github_pat_..." autocomplete="off" />
-
-          <label class="field-label" for="vaultOpenAiPaidKeyInput">7. OpenAI Paid Key (Last-Resort ChatGPT)</label>
-          <input id="vaultOpenAiPaidKeyInput" type="password" placeholder="sk-..." autocomplete="off" />
-
-          <label class="field-label" for="vaultClaudePaidKeyInput">8. Anthropic Paid Key (Last-Resort Claude)</label>
-          <input id="vaultClaudePaidKeyInput" type="password" placeholder="sk-ant-..." autocomplete="off" />
         </div>
 
         <div class="instructions-box" style="margin-top:14px;">
           <h4>Free BAILII &amp; Web Grounding (Never Charged):</h4>
           <ol>
-            <li><strong>Tavily (No Card Required):</strong> Create a free key at <a href="https://app.tavily.com" target="_blank" rel="noopener noreferrer">app.tavily.com</a> (1,000 searches/month — hard-stops instead of charging). Grounds <code>bailii.org</code>, TNA, <code>legislation.gov.uk</code> &amp; <code>ukscblog.com</code> for Gemini, OpenRouter, Mistral, Cerebras, Groq &amp; Claude.</li>
+            <li><strong>Tavily (No Card Required):</strong> Create a free key at <a href="https://app.tavily.com" target="_blank" rel="noopener noreferrer">app.tavily.com</a> (1,000 searches/month — hard-stops instead of charging). Grounds <code>bailii.org</code>, TNA, <code>legislation.gov.uk</code> &amp; <code>ukscblog.com</code> for Google AI Studio, OpenRouter, NVIDIA NIM, Cloudflare Workers AI &amp; Groq.</li>
             <li><strong>Google Search Grounding Warning:</strong> Google's 5,000/mo free grounding tier requires a linked Cloud Billing account, and Cloud Budgets only alert. To never be charged by Google, either leave billing unlinked (use Tavily + 1-click BAILII query links) or set a hard daily quota ceiling under <strong>Google Cloud Console → APIs &amp; Services → Generative Language API → Quotas</strong>.</li>
           </ol>
         </div>
@@ -327,9 +320,9 @@
         <label class="field-label" for="tavilyApiKeyInput">Tavily Free Grounding Key (BAILII + UK Law — Optional)</label>
         <input id="tavilyApiKeyInput" type="password" placeholder="tvly-..." autocomplete="off" />
 
-        <label class="field-label" for="corsProxyInput">Optional CORS Proxy URL (for TNA / legislation.gov.uk Atom Feeds)</label>
+        <label class="field-label" for="corsProxyInput">Optional CORS Proxy URL (TNA/Legislation Feeds + Browser NIM/Cloudflare)</label>
         <input id="corsProxyInput" type="url" placeholder="https://your-cors-proxy.example.com/?url=" />
-        <p class="muted-small">Optional: Enables direct browser XML fetches to <code>caselaw.nationalarchives.gov.uk</code> and <code>legislation.gov.uk</code> before the AI step runs.</p>
+        <p class="muted-small">Optional: Enables browser fetches to <code>caselaw.nationalarchives.gov.uk</code>, <code>legislation.gov.uk</code>, <code>integrate.api.nvidia.com</code>, and <code>api.cloudflare.com</code> (or point Cloudflare to a custom <code>workers.dev</code> gateway).</p>
       </div>
       <div class="modal-footer">
         <button id="cancelSettingsBtn" class="btn-secondary" type="button">Cancel</button>

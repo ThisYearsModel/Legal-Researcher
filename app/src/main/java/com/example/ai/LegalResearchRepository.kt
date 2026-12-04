@@ -368,7 +368,6 @@ class LegalResearchRepository {
             "invalid api key" in lower ||
             "402" in lower ||
             "subscription" in lower ||
-            "experiment plan" in lower ||
             "insufficient credits" in lower
         ) {
             900_000L

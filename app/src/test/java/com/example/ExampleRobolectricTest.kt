@@ -28,6 +28,7 @@ import com.example.model.WorkspaceConfig
 import com.example.ui.components.buildBailiiSearchUrl
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -169,8 +170,7 @@ class ExampleRobolectricTest {
         val (jsonText, routedModel) = client.extractChatCompletionJson(
             httpCode = 200,
             body = body,
-            endpoint = "https://openrouter.ai/api/v1/chat/completions",
-            isAnthropic = false
+            endpoint = "https://openrouter.ai/api/v1/chat/completions"
         )
         assertEquals("qwen/qwen3-next:free", routedModel)
         assertEquals("Silence is not acceptance.", JSONObject(jsonText).optCleanString("executiveSummary"))
@@ -184,8 +184,7 @@ class ExampleRobolectricTest {
             client.extractChatCompletionJson(
                 httpCode = 200,
                 body = body,
-                endpoint = "https://openrouter.ai/api/v1/chat/completions",
-                isAnthropic = false
+                endpoint = "https://openrouter.ai/api/v1/chat/completions"
             )
             fail("Expected IOException when content and reasoning are both null")
         } catch (expected: IOException) {
@@ -201,8 +200,7 @@ class ExampleRobolectricTest {
             client.extractChatCompletionJson(
                 httpCode = 200,
                 body = body,
-                endpoint = "https://openrouter.ai/api/v1/chat/completions",
-                isAnthropic = false
+                endpoint = "https://openrouter.ai/api/v1/chat/completions"
             )
             fail("Expected IOException for inline error payload")
         } catch (expected: IOException) {
@@ -320,47 +318,46 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `buildEfficiencyFailoverChain orders free providers before paid credits`() {
+    fun `buildEfficiencyFailoverChain orders the 5 free providers and requires both Cloudflare fields`() {
         val settings = ByokSettings(
             provider = AiEngineProvider.GEMINI,
             apiKey = "gem-key",
             autoFailoverEnabled = true,
-            mistralApiKey = "mis-key",
             openRouterApiKey = "or-key",
-            cerebrasApiKey = "cer-key",
-            groqApiKey = "grq-key",
-            githubModelsToken = "gh-key",
-            openAiPaidKey = "oa-key",
-            anthropicApiKey = "ant-key"
+            nvidiaNimApiKey = "nvapi-key",
+            cloudflareAccountId = "cf-acct-123",
+            cloudflareApiToken = "cf-tok-456",
+            groqApiKey = "grq-key"
         )
         val ids = settings.buildEfficiencyFailoverChain().map { it.id }
         assertEquals(
             listOf(
                 "gemini",
-                "mistral",
                 "openrouter",
-                "cerebras",
-                "groq",
-                "github_models",
-                "openai_paid",
-                "anthropic_paid"
+                "nvidia_nim",
+                "cloudflare_ai",
+                "groq"
             ),
             ids
         )
-        assertEquals(8, settings.configuredVaultCount)
+        assertEquals(5, settings.configuredVaultCount)
+
+        val missingCfToken = settings.copy(cloudflareApiToken = "")
+        assertFalse("cloudflare_ai" in missingCfToken.buildEfficiencyFailoverChain().map { it.id })
+        assertEquals(4, missingCfToken.configuredVaultCount)
     }
 
     @Test
     fun `buildEfficiencyFailoverChain puts primary OpenAI-compatible first and deduplicates vault match`() {
         val settings = ByokSettings(
             provider = AiEngineProvider.OPENAI_COMPATIBLE,
-            openAiBaseUrl = "https://api.mistral.ai/v1/",
-            openAiModel = "mistral-large-latest",
-            openAiApiKey = "mis-key",
+            openAiBaseUrl = "https://integrate.api.nvidia.com/v1/",
+            openAiModel = "nvidia/llama-3.3-nemotron-super-49b-v1.5",
+            openAiApiKey = "nvapi-key",
             autoFailoverEnabled = true,
             apiKey = "gem-key",
-            mistralApiKey = "mis-key",
-            openRouterApiKey = "or-key"
+            openRouterApiKey = "or-key",
+            nvidiaNimApiKey = "nvapi-key"
         )
         val ids = settings.buildEfficiencyFailoverChain().map { it.id }
         assertEquals(listOf("custom_primary", "gemini", "openrouter"), ids)
@@ -372,7 +369,7 @@ class ExampleRobolectricTest {
             provider = AiEngineProvider.GEMINI,
             apiKey = "gem-key",
             autoFailoverEnabled = false,
-            mistralApiKey = "mis-key",
+            nvidiaNimApiKey = "nvapi-key",
             openRouterApiKey = "or-key"
         )
         val ids = settings.buildEfficiencyFailoverChain().map { it.id }
@@ -484,22 +481,20 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `extractChatCompletionJson turns Mistral top-level 402 error into clear Experiment-plan message`() {
+    fun `extractChatCompletionJson parses Cloudflare errors array cleanly`() {
         val client = OpenAiCompatibleRestClient()
-        val body = """{"object":"error","message":"You need a subscription to access this API.","type":"invalid_request_error","code":null}"""
+        val body = """{"success":false,"errors":[{"code":7000,"message":"Workers AI daily neuron limit exceeded"}],"messages":[]}"""
         try {
             client.extractChatCompletionJson(
-                httpCode = 402,
+                httpCode = 429,
                 body = body,
-                endpoint = "https://api.mistral.ai/v1/chat/completions",
-                isAnthropic = false
+                endpoint = "https://api.cloudflare.com/client/v4/accounts/abc/ai/v1/chat/completions"
             )
-            fail("Expected IOException for Mistral 402")
+            fail("Expected IOException for Cloudflare error payload")
         } catch (expected: IOException) {
             val msg = expected.message.orEmpty()
-            assertTrue(msg.contains("Experiment tier", ignoreCase = true))
-            assertTrue(msg.contains("console.mistral.ai"))
-            assertTrue(!msg.contains("\"object\":\"error\""))
+            assertTrue(msg.contains("7000"))
+            assertTrue(msg.contains("Workers AI daily neuron limit exceeded"))
         }
     }
 

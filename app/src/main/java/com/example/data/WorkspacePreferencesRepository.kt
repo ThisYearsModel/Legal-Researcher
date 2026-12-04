@@ -44,13 +44,11 @@ class WorkspacePreferencesRepository(private val context: Context) {
         val OPENAI_MODEL = stringPreferencesKey("openai_model")
         val OPENAI_API_KEY = stringPreferencesKey("openai_api_key")
         val AUTO_FAILOVER_ENABLED = booleanPreferencesKey("auto_failover_enabled")
-        val MISTRAL_API_KEY = stringPreferencesKey("mistral_api_key")
         val OPENROUTER_API_KEY = stringPreferencesKey("openrouter_api_key")
-        val CEREBRAS_API_KEY = stringPreferencesKey("cerebras_api_key")
+        val NVIDIA_NIM_API_KEY = stringPreferencesKey("nvidia_nim_api_key")
+        val CLOUDFLARE_ACCOUNT_ID = stringPreferencesKey("cloudflare_account_id")
+        val CLOUDFLARE_API_TOKEN = stringPreferencesKey("cloudflare_api_token")
         val GROQ_API_KEY = stringPreferencesKey("groq_api_key")
-        val GITHUB_MODELS_TOKEN = stringPreferencesKey("github_models_token")
-        val OPENAI_PAID_KEY = stringPreferencesKey("openai_paid_key")
-        val ANTHROPIC_API_KEY = stringPreferencesKey("anthropic_api_key")
         val ENABLE_GEMINI_GROUNDING = booleanPreferencesKey("enable_gemini_search_grounding")
         val TAVILY_API_KEY = stringPreferencesKey("tavily_api_key")
     }
@@ -103,13 +101,11 @@ class WorkspacePreferencesRepository(private val context: Context) {
             openAiApiKey = prefs[Keys.OPENAI_API_KEY].orEmpty().trim(),
             enableGeminiSearchGrounding = prefs[Keys.ENABLE_GEMINI_GROUNDING] ?: true,
             autoFailoverEnabled = prefs[Keys.AUTO_FAILOVER_ENABLED] ?: true,
-            mistralApiKey = prefs[Keys.MISTRAL_API_KEY].orEmpty().trim(),
             openRouterApiKey = prefs[Keys.OPENROUTER_API_KEY].orEmpty().trim(),
-            cerebrasApiKey = prefs[Keys.CEREBRAS_API_KEY].orEmpty().trim(),
+            nvidiaNimApiKey = prefs[Keys.NVIDIA_NIM_API_KEY].orEmpty().trim(),
+            cloudflareAccountId = prefs[Keys.CLOUDFLARE_ACCOUNT_ID].orEmpty().trim(),
+            cloudflareApiToken = prefs[Keys.CLOUDFLARE_API_TOKEN].orEmpty().trim(),
             groqApiKey = prefs[Keys.GROQ_API_KEY].orEmpty().trim(),
-            githubModelsToken = prefs[Keys.GITHUB_MODELS_TOKEN].orEmpty().trim(),
-            openAiPaidKey = prefs[Keys.OPENAI_PAID_KEY].orEmpty().trim(),
-            anthropicApiKey = prefs[Keys.ANTHROPIC_API_KEY].orEmpty().trim(),
             tavilyApiKey = prefs[Keys.TAVILY_API_KEY].orEmpty().trim()
         )
     }
@@ -194,13 +190,11 @@ class WorkspacePreferencesRepository(private val context: Context) {
             prefs[Keys.OPENAI_API_KEY] = settings.openAiApiKey.trim()
             prefs[Keys.ENABLE_GEMINI_GROUNDING] = settings.enableGeminiSearchGrounding
             prefs[Keys.AUTO_FAILOVER_ENABLED] = settings.autoFailoverEnabled
-            prefs[Keys.MISTRAL_API_KEY] = settings.mistralApiKey.trim()
             prefs[Keys.OPENROUTER_API_KEY] = settings.openRouterApiKey.trim()
-            prefs[Keys.CEREBRAS_API_KEY] = settings.cerebrasApiKey.trim()
+            prefs[Keys.NVIDIA_NIM_API_KEY] = settings.nvidiaNimApiKey.trim()
+            prefs[Keys.CLOUDFLARE_ACCOUNT_ID] = settings.cloudflareAccountId.trim()
+            prefs[Keys.CLOUDFLARE_API_TOKEN] = settings.cloudflareApiToken.trim()
             prefs[Keys.GROQ_API_KEY] = settings.groqApiKey.trim()
-            prefs[Keys.GITHUB_MODELS_TOKEN] = settings.githubModelsToken.trim()
-            prefs[Keys.OPENAI_PAID_KEY] = settings.openAiPaidKey.trim()
-            prefs[Keys.ANTHROPIC_API_KEY] = settings.anthropicApiKey.trim()
             prefs[Keys.TAVILY_API_KEY] = settings.tavilyApiKey.trim()
         }
     }
