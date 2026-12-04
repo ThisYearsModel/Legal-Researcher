@@ -12,6 +12,7 @@
   const STORAGE_KEY_ACTIVE_SKILL = 'ew_legal_active_skill_id';
   const STORAGE_KEY_AUTO_FAILOVER = 'ew_legal_auto_failover';
   const STORAGE_KEY_VAULT = 'ew_legal_key_vault';
+  const STORAGE_KEY_GEMINI_GROUNDING = 'ew_legal_gemini_grounding';
   const DB_NAME = 'ew_legal_research_db';
   const DB_STORE = 'research_packs';
   const FLASH_MODEL = 'gemini-3.5-flash-lite';
@@ -77,16 +78,15 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
   * Law Commission Reports: Law Commission, *Title* (Law Com No XXX, Year) para X.
 - PUNCTUATION RULE: Footnotes end with a full stop. Standalone citations and items in the Table of Cases / Table of Legislation do NOT end with a full stop.
 
-4. DOCTRINAL LINEAGE & COUNTER-ARGUMENT COMPLETENESS:
-- Never cite only a single case for a legal doctrine. For EVERY distinct legal issue spotted, trace a multi-case doctrinal lineage covering:
-  (a) Foundational/origin precedent establishing the general rule;
-  (b) Subsequent cases building upon, qualifying, or carving out exceptions (supporting BOTH initial arguments and counter-arguments — e.g. on acceptance by silence, pairing *Felthouse v Bindley* with *Brogden v Metropolitan Railway Co* (1877) 2 App Cas 666 (HL) and conduct/estoppel exceptions when relevant); and
-  (c) Recent 21st-century appellate/High Court decisions (2000–present) reaffirming, refining, or distinguishing the principle.
-- Keep each case card concise (1–3 crisp sentences per field) so 6–12 total authorities fit cleanly.
+4. TNA-FIRST AUTHORITY CASCADE & DOCTRINAL LINEAGE (NEWEST PERSUASIVE/BINDING FIRST):
+- ALWAYS lead with the newest binding or persuasive English & Welsh authorities first (prioritising recent 2015–present and 2001–present rulings from The National Archives \`caselaw.nationalarchives.gov.uk\`) in \`executiveSummary\`, \`analysisSections\`, and your authority ranking.
+- EXHAUST NEWER TNA AUTHORITIES BEFORE TURNING TO BAILII: Do NOT fall back to older pre-2001 cases unless recent TNA case law leaves a doctrinal gap OR the older BAILII cases are cited inside newer TNA judgments.
+- USE BAILII TO TRACE CITED AUTHORITIES & BUILD A COMPLETE ARGUMENT: When older/pre-2001 or BAILII-only decisions are cited inside newer TNA judgments (or needed after exhausting TNA), inspect BAILII for those cited authorities and show how modern courts apply, extend, qualify, or distinguish them (supporting BOTH primary arguments and counter-arguments — e.g. pairing *Felthouse v Bindley* with *Brogden v Metropolitan Railway Co* (1877) 2 App Cas 666 (HL) and modern conduct/estoppel applications where relevant).
+- Within every Stare Decisis tier (Tier 1 -> Tier 5), order authorities newest-first. Keep each case card concise (1–3 crisp sentences per field) so 6–12 total authorities fit cleanly.
 
 5. ANTI-HALLUCINATION & SOURCE PRIORITY:
 - Only cite cases, statutes, paragraph numbers, and URLs relevant to the scenario and verified by Google Search Grounding, supplied TNA / legislation.gov.uk Atom feeds, or established English & Welsh authority. Never invent citations, volume numbers, page numbers, or URLs.
-- Prioritise bailii.org, caselaw.nationalarchives.gov.uk, and legislation.gov.uk links whenever returned by grounding or federated feed results.`;
+- Prioritise caselaw.nationalarchives.gov.uk (newest 2001–present rulings) and legislation.gov.uk first, then bailii.org for older cited precedents and commentary.`;
 
   const SAMPLE_SCENARIOS = [
     "A collector wrote to a local shop offering £500 for a vintage watch and added 'If I hear nothing by Friday, I will assume the watch is mine.' The shop never replied and sold it elsewhere. Separately, a publisher posted an unsolicited £80 legal textbook to the collector with an invoice demanding payment unless returned within 14 days. What are the collector's rights and liabilities?",
@@ -485,6 +485,11 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     return raw === null ? true : raw === 'true';
   }
 
+  function isGeminiGroundingEnabled() {
+    const raw = localStorage.getItem(STORAGE_KEY_GEMINI_GROUNDING);
+    return raw === null ? true : raw === 'true';
+  }
+
   function getKeyVault() {
     try {
       const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY_VAULT) || '{}');
@@ -657,9 +662,76 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     };
   }
 
+  function extractCitedCasesFromTnaXml(xmlText, sourceTitle) {
+    if (!xmlText || !String(xmlText).trim()) return [];
+    const found = [];
+    const seen = new Set();
+    const sourceNorm = String(sourceTitle || '').toLowerCase();
+
+    const addCite = (label) => {
+      const clean = String(label || '').replace(/\s+/g, ' ').trim();
+      if (!clean || seen.has(clean.toLowerCase())) return;
+      seen.add(clean.toLowerCase());
+      found.push(clean);
+    };
+
+    // 1. LegalDocumentML <ref uk:type="case" uk:canonical="...">Case Name</ref>
+    const refRegex = /<ref\b[^>]*?(?:uk:type=["']case["'][^>]*?uk:canonical=["']([^"']+)["']|uk:canonical=["']([^"']+)["'][^>]*?uk:type=["']case["'])[^>]*>([\s\S]*?)<\/ref>/gi;
+    let match;
+    while ((match = refRegex.exec(xmlText)) !== null && found.length < 10) {
+      const canonical = (match[1] || match[2] || '').trim();
+      const text = (match[3] || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 90);
+      const label = text && canonical && !text.toLowerCase().includes(canonical.toLowerCase())
+        ? `${text} ${canonical}`
+        : (text || canonical);
+      if (label && (!canonical || !sourceNorm.includes(canonical.toLowerCase()))) {
+        addCite(label);
+      }
+    }
+    if (found.length >= 10) return found;
+
+    // 2. Fallback regex on plain judgment text for "Party v Party [YYYY] ... / (YYYY) ..."
+    const plain = String(xmlText).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+    const citeRegex = /([A-Z][A-Za-z0-9'().,&-]{1,40}(?:\s+[A-Za-z0-9'().,&-]{1,25}){0,4}\s+v\s+[A-Z][A-Za-z0-9'().,&-]{1,40}(?:\s+[A-Za-z0-9'().,&-]{1,25}){0,4}\s+(?:\[\d{4}]\s+(?:\d+\s+)?[A-Z][A-Za-z0-9./\s]{1,18}\s+\d+|\(\d{4}\)\s+\d+\s+[A-Z][A-Za-z.\s]{1,14}\s+\d+))/g;
+    while ((match = citeRegex.exec(plain)) !== null && found.length < 10) {
+      const cite = match[1].replace(/\s+/g, ' ').trim();
+      if (cite.length >= 12 && cite.length <= 110 && !sourceNorm.includes(cite.slice(0, 24).toLowerCase())) {
+        addCite(cite);
+      }
+    }
+    return found;
+  }
+
+  async function fetchCitedCasesFromTnaJudgment(entry, proxy, parentSignal) {
+    const base = String(entry?.url || '').trim().replace(/\/+$/, '');
+    if (!/^https:\/\/caselaw\.nationalarchives\.gov\.uk\//i.test(base)) return [];
+    const xmlUrl = /\/data\.xml$/i.test(base) ? base : `${base}/data.xml`;
+    const localController = new AbortController();
+    const timer = setTimeout(() => localController.abort(), 5000);
+    const onParentAbort = () => localController.abort();
+    if (parentSignal) {
+      if (parentSignal.aborted) localController.abort();
+      else parentSignal.addEventListener('abort', onParentAbort, { once: true });
+    }
+    try {
+      const res = await fetch(applyProxy(xmlUrl, proxy), {
+        signal: localController.signal,
+        headers: { Accept: 'application/xml, text/xml' }
+      });
+      if (!res.ok) return [];
+      const xml = await res.text();
+      return extractCitedCasesFromTnaXml(xml, entry.title);
+    } catch {
+      return [];
+    } finally {
+      clearTimeout(timer);
+      if (parentSignal) parentSignal.removeEventListener('abort', onParentAbort);
+    }
+  }
+
   async function runSweeps1And2(framing, config, signal) {
     const proxy = getCorsProxy();
-    const queries = [...(framing.statutorySearchQueries || []), ...(framing.commonLawSearchQueries || [])].slice(0, 3);
+    const queries = [...(framing.statutorySearchQueries || []), ...(framing.commonLawSearchQueries || [])].slice(0, 4);
     const tnaPromise = config.bailiiAndTna
       ? Promise.all(
           queries.map((q) =>
@@ -668,7 +740,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
               proxy,
               'TNA Find Case Law (2001–Present)',
               'Judgment',
-              5,
+              8,
               signal
             )
           )
@@ -679,7 +751,9 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
             if (seen.has(k)) return false;
             seen.add(k);
             return true;
-          }).slice(0, 10);
+          })
+            .sort((a, b) => String(b.published || '').localeCompare(String(a.published || '')))
+            .slice(0, 10);
         })
       : Promise.resolve([]);
 
@@ -712,7 +786,12 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       : Promise.resolve([]);
 
     const [tnaEntries, legislationEntries] = await Promise.all([tnaPromise, legPromise]);
-    return { tnaEntries, legislationEntries };
+    const citedInTna = (config.bailiiAndTna && tnaEntries.length)
+      ? Array.from(new Set(
+          (await Promise.all(tnaEntries.slice(0, 2).map((entry) => fetchCitedCasesFromTnaJudgment(entry, proxy, signal)))).flat()
+        )).slice(0, 10)
+      : [];
+    return { tnaEntries, legislationEntries, citedInTna };
   }
 
   // ---- Gemini REST Call ----
@@ -777,7 +856,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     return JSON.parse(slice);
   }
 
-  const COMPACT_SYSTEM_INSTRUCTION = `You are an expert English & Welsh legal research assistant strictly enforcing stare decisis (Tier 1 UKSC/UKHL -> Tier 2 EWCA -> Tier 3 EWHC -> Tier 4 UKUT/EAT -> Tier 5 UKPC/Scot/NI/Commonwealth marked PERSUASIVE ONLY) and OSCOLA 4th Edition rules (*Party v Party* [Year] Report; footnotes end with '.', standalone citations & tables do NOT). Provide a doctrinal lineage per issue (foundational rule + qualifying/counter-argument authorities + 2000–present decisions) without inventing citations or URLs.`;
+  const COMPACT_SYSTEM_INSTRUCTION = `You are an expert English & Welsh legal research assistant strictly enforcing stare decisis (Tier 1 UKSC/UKHL -> Tier 2 EWCA -> Tier 3 EWHC -> Tier 4 UKUT/EAT -> Tier 5 UKPC/Scot/NI/Commonwealth marked PERSUASIVE ONLY) and OSCOLA 4th Edition rules (*Party v Party* [Year] Report; footnotes end with '.', standalone citations & tables do NOT). Always lead with the newest binding or persuasive authorities first (TNA 2001–present, especially recent decisions). Only turn to BAILII/pre-2001 cases after exhausting newer TNA authorities, or to trace earlier precedents cited inside those newer TNA rulings to build complete arguments and counter-arguments without inventing citations or URLs.`;
 
   async function callOpenAiCompatible({ baseUrl, modelName, apiKey, prompt, signal }) {
     if (!isSafeHttpUrl(baseUrl)) {
@@ -986,6 +1065,17 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     return [...new Set(ids)].sort((a, b) => rank(a) - rank(b));
   }
 
+  function extractDecisionYearInt(c) {
+    const yearRegex = /\b(1\d{3}|20\d{2})\b/;
+    const y1 = String(c?.decisionYear || '').match(yearRegex)?.[1];
+    const y2 = String(c?.oscolaCitation || '').match(yearRegex)?.[1];
+    return Number(y1 || y2 || 0);
+  }
+
+  function isTnaCaseUrl(url) {
+    return /caselaw\.nationalarchives\.gov\.uk/i.test(String(url || ''));
+  }
+
   function deduplicateAndRankCases(cases) {
     const map = new Map();
     const neutralRegex = /\[\d{4}\]\s+[A-Z0-9/]+\s+\d+/;
@@ -994,11 +1084,21 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       const normName = (c.caseName || '').replace(/\*/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
       const key = neutral || normName || (c.oscolaCitation || '').toLowerCase();
       const existing = map.get(key);
-      if (!existing || c.tier < existing.tier || (c.tier === existing.tier && !existing.url && c.url)) {
+      const sameTier = existing && c.tier === existing.tier;
+      if (
+        !existing ||
+        c.tier < existing.tier ||
+        (sameTier && !existing.url && c.url) ||
+        (sameTier && !isTnaCaseUrl(existing.url) && isTnaCaseUrl(c.url))
+      ) {
         map.set(key, c);
       }
     }
-    return Array.from(map.values()).sort((a, b) => (a.tier - b.tier) || String(b.decisionYear || '').localeCompare(String(a.decisionYear || '')));
+    return Array.from(map.values()).sort((a, b) =>
+      (a.tier - b.tier) ||
+      (extractDecisionYearInt(b) - extractDecisionYearInt(a)) ||
+      ((isTnaCaseUrl(b.url) ? 1 : 0) - (isTnaCaseUrl(a.url) ? 1 : 0))
+    );
   }
 
   // ---- Pipeline Execution ----
@@ -1060,14 +1160,28 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       let groundingFallbackNote = '';
       const failoverFailures = [];
 
+      const formatGroundingSkipReason = (httpCode, rawMessage) => {
+        const msg = String(rawMessage || '').toLowerCase();
+        if (httpCode === 429 || msg.includes('quota') || msg.includes('rate-limit') || msg.includes('rate limit') || msg.includes('billing')) {
+          return 'Google AI Studio limits Web Search Grounding separately from text tokens on free tiers';
+        }
+        if (httpCode === 400 || httpCode === 403 || msg.includes('permission') || msg.includes('tool') || msg.includes('not supported')) {
+          return 'Web Search Grounding is restricted for this API key';
+        }
+        return `Web Search Grounding was unavailable (HTTP ${httpCode || '?'})`;
+      };
+
       const runGeminiCandidate = async (geminiKey) => {
         const usePro = config.deepAnalysisPro && !sessionProBlocked;
         const targetModel = usePro ? PRO_MODEL : FLASH_MODEL;
-        const attemptSearch = !sessionGroundingBlocked;
+        const groundingSettingOn = isGeminiGroundingEnabled();
+        const attemptSearch = groundingSettingOn && !sessionGroundingBlocked;
 
         const invokeFlashWithoutSearch = async (reasonMsg) => {
           sessionGroundingBlocked = true;
-          groundingFallbackNote = `Note: Google Search Grounding was skipped (${reasonMsg}). Authorities were synthesised in 1-Call Quota-Saver mode from live TNA / legislation.gov.uk feeds and model knowledge; verify neutral citations independently.`;
+          if (reasonMsg) {
+            groundingFallbackNote = `Note: Live Google Search Grounding was skipped (${reasonMsg}). Authorities were synthesised using your available Gemini tokens + live TNA & legislation.gov.uk feeds; verify older pre-2001 citations independently.`;
+          }
           const fallbackRes = await callGemini({
             apiKey: geminiKey,
             modelName: FLASH_MODEL,
@@ -1080,6 +1194,20 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
           fallbackRes.modelUsed = `${fallbackRes.modelUsed} (1-Call)`;
           return fallbackRes;
         };
+
+        if (!groundingSettingOn && !usePro) {
+          const directRes = await callGemini({
+            apiKey: geminiKey,
+            modelName: FLASH_MODEL,
+            prompt: combinedPrompt,
+            schema: RESEARCH_PACK_SCHEMA,
+            maxOutputTokens: 8192,
+            enableSearch: false,
+            signal
+          });
+          directRes.modelUsed = `${directRes.modelUsed} (1-Call)`;
+          return directRes;
+        }
 
         try {
           return await callGemini({
@@ -1095,7 +1223,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
           if (err.name === 'AbortError') throw err;
           if (usePro && [400, 403, 404, 429, 503, 504].includes(err.httpCode)) {
             sessionProBlocked = true;
-            if (!sessionGroundingBlocked) {
+            if (groundingSettingOn && !sessionGroundingBlocked) {
               try {
                 return await callGemini({
                   apiKey: geminiKey,
@@ -1107,16 +1235,16 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
                   signal
                 });
               } catch (flashErr) {
-                if (flashErr.httpCode === 400 || flashErr.httpCode === 403) {
-                  return invokeFlashWithoutSearch(flashErr.message);
+                if ([400, 403, 429].includes(flashErr.httpCode)) {
+                  return invokeFlashWithoutSearch(formatGroundingSkipReason(flashErr.httpCode, flashErr.message));
                 }
                 throw flashErr;
               }
             }
-            return invokeFlashWithoutSearch(err.message);
+            return invokeFlashWithoutSearch(groundingSettingOn ? formatGroundingSkipReason(err.httpCode, err.message) : null);
           }
-          if (attemptSearch && (err.httpCode === 400 || err.httpCode === 403)) {
-            return invokeFlashWithoutSearch(err.message);
+          if (attemptSearch && [400, 403, 429].includes(err.httpCode)) {
+            return invokeFlashWithoutSearch(formatGroundingSkipReason(err.httpCode, err.message));
           }
           throw err;
         }
@@ -1257,13 +1385,16 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
   function buildSynthesisPrompt(query, config, localHints, sweeps) {
     const tnaLines = sweeps.tnaEntries.length
       ? sweeps.tnaEntries.map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}, ${e.published}) — ${e.url}`).join('\n')
-      : 'None returned directly from Atom; search caselaw.nationalarchives.gov.uk & bailii.org.';
+      : 'None returned directly from Atom; search caselaw.nationalarchives.gov.uk FIRST for newest 2001–present rulings before falling back to bailii.org.';
+    const citedLines = (sweeps.citedInTna || []).length
+      ? `\nCASES CITED INSIDE NEWEST TNA AUTHORITIES (TRACE ON BAILII AFTER EXHAUSTING TNA):\n${sweeps.citedInTna.map((c, i) => `${i + 1}. ${c}`).join('\n')}\n`
+      : '';
     const legLines = sweeps.legislationEntries.length
       ? sweeps.legislationEntries.map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}) — ${e.url}`).join('\n')
       : 'None returned directly from Atom; check legislation.gov.uk.';
     const lensBlock = buildSpecialistLensBlock(config, 4500);
 
-    return `Perform BOTH (A) the FACT-TO-ISSUE SPOTTER inside \`framing\` AND (B) SWEEP 3 (pre-2001 BAILII + open-access UK commentary) + full Research Pack synthesis in ONE JSON response.
+    return `Perform BOTH (A) the FACT-TO-ISSUE SPOTTER inside \`framing\` AND (B) SWEEP 3 (TNA-First Authority Cascade -> Exhaust TNA -> Trace Cited Cases & Older Precedents on BAILII + Open-Access Commentary) + full Research Pack synthesis in ONE JSON response.
 
 USER SCENARIO:
 ${query}
@@ -1272,29 +1403,32 @@ LOCAL FEED HINTS:
 - Query Hints: ${(localHints.statutorySearchQueries || []).join(' | ')}
 - Statute Keywords: ${(localHints.statuteTitleKeywords || []).join(', ')}
 
-SWEEP 1 (TNA FIND CASE LAW 2001–PRESENT):
+SWEEP 1 (TNA FIND CASE LAW 2001–PRESENT, SORTED NEWEST-FIRST — PRIORITISE THESE FIRST):
 ${tnaLines}
-
+${citedLines}
 SWEEP 2 (LEGISLATION.GOV.UK):
 ${legLines}
 
-MODE: ${config.researchMode} (${config.researchMode === 'LAW_STUDENT' ? 'CLEO/IRAC explicitly weighing initial arguments against counter-arguments using foundational, qualifying, and recent authorities, plus dissents, policy tensions & academic critique' : 'Executive merits, CPR & Limitation Act 1980 alerts, distinguishing risks & counter-arguments weighing qualifying/recent cases & skeleton points'})
+MODE: ${config.researchMode} (${config.researchMode === 'LAW_STUDENT' ? 'CLEO/IRAC explicitly weighing initial arguments against counter-arguments led by newest TNA authorities and traced BAILII lineage, plus dissents, policy tensions & academic critique' : 'Executive merits led by newest TNA rulings, CPR & Limitation Act 1980 alerts, distinguishing risks & counter-arguments weighing traced BAILII precedents & skeleton points'})
 JURISDICTION: ${config.jurisdictionScope}
 SOURCE TOGGLES: cases=${config.bailiiAndTna}, statutes=${config.legislationGovUk}, commentary=${config.openAccessCommentary}
 ${lensBlock ? `\n${lensBlock}\n` : ''}
 REQUIREMENTS:
 1. Populate \`framing\`: 3–6 chronologicalMaterialFacts, legalDoctrinesAndIssues, causesOfActionAndProtections, limitationAlerts, EXACTLY 2 statutorySearchQueries, EXACTLY 2 commonLawSearchQueries, and 2–3 statuteTitleKeywords.
-2. DOCTRINAL DEPTH & COUNTER-ARGUMENT COMPLETENESS: Do NOT cite only a single landmark case per issue. If cases=true, retrieve 6 to 12 cases total (at least 2–4 distinct cases per triggered legal issue):
-   - Foundational pre-2001 authority establishing the core rule;
-   - Subsequent cases building on, qualifying, or creating exceptions for BOTH initial arguments and counter-arguments (e.g., on acceptance by silence, do not stop at *Felthouse v Bindley* — also examine acceptance by conduct / objective assent principles such as *Brogden v Metropolitan Railway Co* (1877) where relevant);
-   - Recent 2000–present appellate/High Court cases reaffirming, applying, or distinguishing the principle.
-3. Merge and deduplicate authorities, rank strictly Tier 1 -> Tier 5, score currency, keep each case field to 1–3 crisp sentences, and cite every retrieved case in OSCOLA 4th Edition footnotes and tableOfCases.`;
+2. TNA-FIRST AUTHORITY CASCADE & BAILII LINEAGE TRACING: Do NOT lead with 19th-century or pre-2001 authorities when newer TNA rulings exist. If cases=true, retrieve 6 to 12 cases total (at least 2–4 distinct cases per triggered legal issue) following this order:
+   - STEP A (TNA FIRST): Open \`executiveSummary\` and \`analysisSections\` with the newest relevant binding or persuasive rulings from The National Archives (caselaw.nationalarchives.gov.uk, 2015–present and 2001–present). Exhaust TNA case law before falling back to pre-2001 cases.
+   - STEP B (BAILII BACKWARD-CITATION TRACING): Turn to BAILII (\`site:bailii.org\`) AFTER exhausting newer TNA rulings specifically to retrieve foundational or qualifying authorities CITED INSIDE those newest TNA judgments (including those listed above), plus pre-2001 landmarks only where modern TNA law leaves a gap.
+   - STEP C (COMPLETE ARGUMENT & COUNTER-ARGUMENT): Show how newer TNA decisions apply, extend, qualify, or distinguish BAILII-traced precedents for BOTH primary arguments and counter-arguments (e.g. pairing *Felthouse v Bindley* with *Brogden v Metropolitan Railway Co* (1877) and modern appellate conduct/estoppel authorities where relevant).
+3. Merge and deduplicate authorities, rank strictly Tier 1 -> Tier 5 and newest-first within each tier, score currency, keep each case field to 1–3 crisp sentences, and cite every retrieved case in OSCOLA 4th Edition footnotes and tableOfCases.`;
   }
 
   function buildCompactSynthesisPrompt(query, config, sweeps) {
     const tnaLines = sweeps.tnaEntries.length
-      ? sweeps.tnaEntries.slice(0, 4).map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}, ${e.published}) ${e.url}`).join('\n')
+      ? sweeps.tnaEntries.slice(0, 6).map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}, ${e.published}) ${e.url}`).join('\n')
       : 'None returned.';
+    const citedLines = (sweeps.citedInTna || []).length
+      ? `\nCASES CITED INSIDE TNA JUDGMENTS (TRACE ON BAILII):\n${sweeps.citedInTna.slice(0, 6).map((c, i) => `${i + 1}. ${c}`).join('\n')}`
+      : '';
     const legLines = sweeps.legislationEntries.length
       ? sweeps.legislationEntries.slice(0, 4).map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}) ${e.url}`).join('\n')
       : 'None returned.';
@@ -1304,11 +1438,11 @@ REQUIREMENTS:
 SCENARIO: ${query}
 MODE: ${config.researchMode} | SCOPE: ${config.jurisdictionScope}
 TOGGLES: cases=${config.bailiiAndTna}, statutes=${config.legislationGovUk}, commentary=${config.openAccessCommentary}${compactLens ? `\n${compactLens}` : ''}
-TNA CASES (2001+):
-${tnaLines}
+TNA CASES (NEWEST FIRST — PRIORITISE FIRST):
+${tnaLines}${citedLines}
 LEGISLATION.GOV.UK:
 ${legLines}
-RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation alerts, 2 statutory queries, 2 common-law queries, 2-3 keywords). If cases=true, return 5-8 authorities covering foundational rule + qualifying/counter-argument precedents + 2000-present rulings, ranked Tier 1->5 (1-2 crisp sentences each). Include all cases in oscolaFootnotes ('.') and tableOfCases (no '.').`;
+RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation alerts, 2 statutory queries, 2 common-law queries, 2-3 keywords). If cases=true, lead with newest TNA 2001–present persuasive/binding authorities first; only fall back to BAILII after exhausting TNA or to retrieve earlier precedents cited inside those newer TNA rulings (5-8 authorities total, ranked Tier 1->5 and newest-first within each tier, 1-2 crisp sentences each). Include all cases in oscolaFootnotes ('.') and tableOfCases (no '.').`;
   }
 
   function setPipelineStage(title, detail) {
@@ -1992,6 +2126,7 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
       el('apiProviderSelect').value = provider;
       syncProviderVisibility(provider);
       el('autoFailoverToggle').checked = isAutoFailoverEnabled();
+      el('geminiGroundingToggle').checked = isGeminiGroundingEnabled();
       el('byokApiKeyInput').value = getByokKey();
       el('vaultGeminiKeyInput').value = getByokKey();
       el('vaultMistralKeyInput').value = vault.mistral;
@@ -2017,6 +2152,7 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
       const savedProvider = selectedMode === 'openai_compat' ? 'openai_compat' : 'gemini';
       localStorage.setItem(STORAGE_KEY_PROVIDER, savedProvider);
       localStorage.setItem(STORAGE_KEY_AUTO_FAILOVER, String(el('autoFailoverToggle').checked));
+      localStorage.setItem(STORAGE_KEY_GEMINI_GROUNDING, String(el('geminiGroundingToggle').checked));
       localStorage.setItem(STORAGE_KEY_API, el('byokApiKeyInput').value.trim());
       localStorage.setItem(STORAGE_KEY_VAULT, JSON.stringify({
         mistral: el('vaultMistralKeyInput').value.trim(),

@@ -148,6 +148,7 @@ data class ByokSettings(
     val openAiBaseUrl: String = "http://127.0.0.1:11434/v1",
     val openAiModel: String = "llama3.1:8b",
     val openAiApiKey: String = "",
+    val enableGeminiSearchGrounding: Boolean = true,
     val autoFailoverEnabled: Boolean = true,
     val mistralApiKey: String = "",
     val openRouterApiKey: String = "",

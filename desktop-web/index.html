@@ -241,6 +241,14 @@
 
           <label class="field-label" for="byokApiKeyInput">Google AI Studio API Key</label>
           <input id="byokApiKeyInput" type="password" placeholder="AIza..." autocomplete="off" />
+
+          <label class="toggle-card" style="margin-top:10px;">
+            <div>
+              <div class="toggle-title">Gemini Live Web Grounding</div>
+              <div class="toggle-sub">Turn off on free AI Studio keys if Google Search Grounding triggers separate 429 quota limits while text tokens remain available.</div>
+            </div>
+            <input type="checkbox" id="geminiGroundingToggle" checked />
+          </label>
         </div>
 
         <div id="openAiProviderFields" class="provider-fields hidden">

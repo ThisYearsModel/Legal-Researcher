@@ -87,6 +87,9 @@ fun ByokSettingsDialog(
         mutableStateOf(currentSettings.openAiModel.ifBlank { "llama3.1:8b" })
     }
     var openAiApiKey by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.openAiApiKey) }
+    var enableGeminiSearchGrounding by rememberSaveable(currentSettings) {
+        mutableStateOf(currentSettings.enableGeminiSearchGrounding)
+    }
     var autoFailoverEnabled by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.autoFailoverEnabled) }
     var mistralApiKey by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.mistralApiKey) }
     var openRouterApiKey by rememberSaveable(currentSettings) { mutableStateOf(currentSettings.openRouterApiKey) }
@@ -110,6 +113,7 @@ fun ByokSettingsDialog(
         openAiBaseUrl = openAiBaseUrl.trim(),
         openAiModel = openAiModel.trim(),
         openAiApiKey = openAiApiKey.trim(),
+        enableGeminiSearchGrounding = enableGeminiSearchGrounding,
         autoFailoverEnabled = autoFailoverEnabled,
         mistralApiKey = mistralApiKey.trim(),
         openRouterApiKey = openRouterApiKey.trim(),
@@ -406,6 +410,40 @@ fun ByokSettingsDialog(
                             .fillMaxWidth()
                             .testTag("byok_api_key_input")
                     )
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Gemini Live Web Grounding",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = "Turn off on free AI Studio keys if Google Search Grounding reports separate 429 quota limits while text tokens are available.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Switch(
+                                checked = enableGeminiSearchGrounding,
+                                onCheckedChange = { enableGeminiSearchGrounding = it },
+                                modifier = Modifier.testTag("gemini_grounding_switch")
+                            )
+                        }
+                    }
                 } else {
                     Surface(
                         color = StrongAuthorityBg,

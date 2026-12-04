@@ -289,13 +289,15 @@ class LegalResearchRepository {
             config = config,
             localHints = localHints,
             tnaFeedEntries = sweepsBundle.tnaEntries,
-            legislationFeedEntries = sweepsBundle.legislationEntries
+            legislationFeedEntries = sweepsBundle.legislationEntries,
+            citedAuthoritiesInTna = sweepsBundle.citedAuthoritiesInTna
         )
         val compactPrompt = LegalSystemInstructions.buildCompactSingleCallPrompt(
             query = query,
             config = config,
             tnaFeedEntries = sweepsBundle.tnaEntries,
-            legislationFeedEntries = sweepsBundle.legislationEntries
+            legislationFeedEntries = sweepsBundle.legislationEntries,
+            citedAuthoritiesInTna = sweepsBundle.citedAuthoritiesInTna
         )
         return executeResearchPrompt(
             fullPrompt = fullPrompt,
@@ -322,13 +324,15 @@ class LegalResearchRepository {
             config = config,
             framing = framing,
             tnaFeedEntries = sweepsBundle.tnaEntries,
-            legislationFeedEntries = sweepsBundle.legislationEntries
+            legislationFeedEntries = sweepsBundle.legislationEntries,
+            citedAuthoritiesInTna = sweepsBundle.citedAuthoritiesInTna
         )
         val compactPrompt = LegalSystemInstructions.buildCompactSingleCallPrompt(
             query = query,
             config = config,
             tnaFeedEntries = sweepsBundle.tnaEntries,
-            legislationFeedEntries = sweepsBundle.legislationEntries
+            legislationFeedEntries = sweepsBundle.legislationEntries,
+            citedAuthoritiesInTna = sweepsBundle.citedAuthoritiesInTna
         )
         return executeResearchPrompt(
             fullPrompt = fullPrompt,
@@ -393,6 +397,7 @@ class LegalResearchRepository {
                         runByokWithRouting(
                             apiKey = candidate.apiKey,
                             deepAnalysisPro = config.deepAnalysisPro,
+                            enableSearchGrounding = byok.enableGeminiSearchGrounding,
                             prompt = fullPrompt
                         )
                     } else {
@@ -660,16 +665,31 @@ class LegalResearchRepository {
         }
     }
 
+    internal fun formatGroundingSkipReason(httpCode: Int?, rawMessage: String?): String {
+        val msg = rawMessage.orEmpty().lowercase()
+        return when {
+            httpCode == 429 || "quota" in msg || "rate-limit" in msg || "rate limit" in msg || "billing" in msg ->
+                "Google AI Studio limits Web Search Grounding separately from text tokens on free tiers"
+            httpCode == 400 || httpCode == 403 || "permission" in msg || "tool" in msg || "not supported" in msg ->
+                "Web Search Grounding is restricted for this API key"
+            "timed out" in msg ->
+                "Web Search Grounding timed out"
+            else ->
+                "Web Search Grounding was unavailable (HTTP ${httpCode ?: "?"})"
+        }
+    }
+
     private suspend fun runByokWithRouting(
         apiKey: String,
         deepAnalysisPro: Boolean,
+        enableSearchGrounding: Boolean = true,
         prompt: String
     ): GroundedInferenceResult {
         val keyFingerprint = apiKey.trim().takeLast(8)
         val usePro = deepAnalysisPro && !proBlockedKeys.contains(keyFingerprint)
         val primaryModel = if (usePro) BYOK_PRO_MODEL else BYOK_FLASH_MODEL
         val fallbackModel = BYOK_FLASH_MODEL
-        val allowSearch = !groundingBlockedKeys.contains(keyFingerprint)
+        val allowSearch = enableSearchGrounding && !groundingBlockedKeys.contains(keyFingerprint)
 
         suspend fun invokeByok(
             modelName: String,
@@ -694,20 +714,28 @@ class LegalResearchRepository {
             )
         }
 
-        suspend fun invokeFlashWithoutSearch(reasonMsg: String): GroundedInferenceResult {
+        suspend fun invokeFlashWithoutSearch(reasonMsg: String?): GroundedInferenceResult {
             groundingBlockedKeys.add(keyFingerprint)
+            val note = reasonMsg?.let {
+                "Note: Live Google Search Grounding was skipped ($it). Authorities were synthesised using your available Gemini tokens + live TNA & legislation.gov.uk feeds; verify older pre-2001 citations independently."
+            }
             return withTimeout(FALLBACK_TIMEOUT_MS) {
                 invokeByok(
                     modelName = fallbackModel,
                     enableSearch = false,
-                    fallbackNote = "Note: Google Search Grounding was skipped ($reasonMsg). Authorities were synthesised in 1-Call Quota-Saver mode from live TNA / legislation.gov.uk feeds and model knowledge; verify neutral citations independently."
+                    fallbackNote = note
                 )
             }
         }
 
         suspend fun invokeFlashWithSearchFallback(): GroundedInferenceResult {
+            if (!enableSearchGrounding) {
+                return withTimeout(FALLBACK_TIMEOUT_MS) {
+                    invokeByok(modelName = fallbackModel, enableSearch = false)
+                }
+            }
             if (!allowSearch) {
-                return invokeFlashWithoutSearch("grounding quota unavailable for this key")
+                return invokeFlashWithoutSearch("Google AI Studio limits Web Search Grounding separately from text tokens on free tiers")
             }
             return try {
                 withTimeout(FALLBACK_TIMEOUT_MS) {
@@ -716,11 +744,11 @@ class LegalResearchRepository {
             } catch (e: TimeoutCancellationException) {
                 currentCoroutineContext().ensureActive()
                 Log.w(TAG, "BYOK Search Grounding timed out; retrying 1-call without grounding", e)
-                invokeFlashWithoutSearch("Google Search grounding timed out")
+                invokeFlashWithoutSearch(formatGroundingSkipReason(null, "timed out"))
             } catch (e: ByokApiException) {
                 if (e.httpCode in setOf(400, 403, 429)) {
                     Log.w(TAG, "BYOK Google Search grounding unavailable (${e.httpCode}); switching to 1-call mode", e)
-                    invokeFlashWithoutSearch(e.message ?: "HTTP ${e.httpCode}")
+                    invokeFlashWithoutSearch(formatGroundingSkipReason(e.httpCode, e.message))
                 } else {
                     throw e
                 }
@@ -751,9 +779,20 @@ class LegalResearchRepository {
         }
     }
 
+    private fun extractDecisionYearInt(caseAuthority: CaseAuthority): Int {
+        val yearRegex = Regex("\\b(1\\d{3}|20\\d{2})\\b")
+        return yearRegex.find(caseAuthority.decisionYear)?.groupValues?.get(1)?.toIntOrNull()
+            ?: yearRegex.find(caseAuthority.oscolaCitation)?.groupValues?.get(1)?.toIntOrNull()
+            ?: 0
+    }
+
+    private fun isTnaCaseUrl(url: String): Boolean =
+        url.contains("caselaw.nationalarchives.gov.uk", ignoreCase = true)
+
     /**
      * Merges and deduplicates cases by neutral citation or normalized case name,
-     * keeping the highest-ranked / most complete entry and enforcing strict Tier 1 -> Tier 5 sorting.
+     * keeping the highest-ranked / TNA-hosted entry and enforcing strict Tier 1 -> Tier 5
+     * and newest-first sorting within each tier.
      */
     internal fun deduplicateAndRankCases(rawCases: List<CaseAuthority>): List<CaseAuthority> {
         val deduped = linkedMapOf<String, CaseAuthority>()
@@ -770,16 +809,20 @@ class LegalResearchRepository {
             if (existing == null) {
                 deduped[key] = c
             } else {
-                // Keep whichever has better tier (lower number) or verified URL
+                // Keep whichever has better tier (lower number), verified URL, or TNA URL over BAILII on same tier
+                val sameTier = c.tier == existing.tier
                 val keepNew = c.tier < existing.tier ||
-                    (c.tier == existing.tier && existing.url.isBlank() && c.url.isNotBlank())
+                    (sameTier && existing.url.isBlank() && c.url.isNotBlank()) ||
+                    (sameTier && !isTnaCaseUrl(existing.url) && isTnaCaseUrl(c.url))
                 if (keepNew) {
                     deduped[key] = c
                 }
             }
         }
         return deduped.values.sortedWith(
-            compareBy<CaseAuthority> { it.tier }.thenByDescending { it.decisionYear }
+            compareBy<CaseAuthority> { it.tier }
+                .thenByDescending { extractDecisionYearInt(it) }
+                .thenByDescending { isTnaCaseUrl(it.url) }
         )
     }
 

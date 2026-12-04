@@ -38,16 +38,15 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
   * Law Commission Reports: Law Commission, *Title* (Law Com No XXX, Year) para X.
 - PUNCTUATION RULE: Footnotes end with a full stop. Standalone citations and items in the Table of Cases / Table of Legislation do NOT end with a full stop.
 
-4. DOCTRINAL LINEAGE & COUNTER-ARGUMENT COMPLETENESS:
-- Never cite only a single case for a legal doctrine. For EVERY distinct legal issue spotted, trace a multi-case doctrinal lineage covering:
-  (a) Foundational/origin precedent establishing the general rule;
-  (b) Subsequent cases building upon, qualifying, or creating exceptions to that rule (supporting BOTH initial arguments and counter-arguments — e.g. for acceptance by silence, pairing *Felthouse v Bindley* with *Brogden v Metropolitan Railway Co* (1877) 2 App Cas 666 (HL) and conduct/estoppel exceptions when relevant); and
-  (c) Recent 21st-century appellate/High Court decisions (2000–present) reaffirming, refining, or distinguishing the principle.
-- Keep each case card concise (1–3 crisp sentences per field) so 6–12 total authorities fit cleanly.
+4. TNA-FIRST AUTHORITY CASCADE & DOCTRINAL LINEAGE (NEWEST PERSUASIVE/BINDING FIRST):
+- ALWAYS lead with the newest binding or persuasive English & Welsh authorities first (prioritising recent 2015–present and 2001–present rulings from The National Archives `caselaw.nationalarchives.gov.uk`) in `executiveSummary`, `analysisSections`, and your authority ranking.
+- EXHAUST NEWER TNA AUTHORITIES BEFORE TURNING TO BAILII: Do NOT fall back to older pre-2001 cases unless recent TNA case law leaves a doctrinal gap OR the older BAILII cases are cited inside newer TNA judgments.
+- USE BAILII TO TRACE CITED AUTHORITIES & BUILD A COMPLETE ARGUMENT: When older/pre-2001 or BAILII-only decisions are cited inside newer TNA judgments (or needed after exhausting TNA), inspect BAILII for those cited authorities and show how modern courts apply, extend, qualify, or distinguish them (supporting BOTH primary arguments and counter-arguments, e.g. pairing *Felthouse v Bindley* with *Brogden v Metropolitan Railway Co* (1877) 2 App Cas 666 (HL) and modern conduct/estoppel applications where relevant).
+- Within every Stare Decisis tier (Tier 1 -> Tier 5), order authorities newest-first. Keep each case card concise (1–3 crisp sentences per field) so 6–12 total authorities fit cleanly.
 
 5. ANTI-HALLUCINATION & SOURCE PRIORITY:
 - Only cite cases, statutes, paragraph numbers, and URLs relevant to the scenario and verified by Google Search Grounding, supplied National Archives / legislation.gov.uk Atom feeds, or established English & Welsh legal authority. Never invent citations, volume numbers, page numbers, or URLs.
-- Prioritise bailii.org, caselaw.nationalarchives.gov.uk, and legislation.gov.uk links whenever returned by grounding or federated feed results.
+- Prioritise caselaw.nationalarchives.gov.uk (newest 2001–present rulings) and legislation.gov.uk first, then bailii.org for older cited precedents and commentary.
 """
 
     // Firebase AI Logic Schemas
@@ -126,7 +125,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
                         "notableObiter" to Schema.string(description = "Notable obiter dicta or dissenting remarks, or 'None material'")
                     )
                 ),
-                description = "Merged and deduplicated cases from pre-2001 BAILII, TNA 2001–present, and grounding, strictly sorted Tier 1 -> Tier 5"
+                description = "Merged and deduplicated cases prioritising newest TNA 2001–present authorities first, then BAILII authorities cited inside newer TNA judgments or after TNA is exhausted, strictly sorted Tier 1 -> Tier 5 and newest-first within each tier"
             ),
             "statutes" to Schema.array(
                 items = Schema.obj(
@@ -323,9 +322,10 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         config: WorkspaceConfig,
         framing: IssueFraming,
         tnaFeedEntries: List<FederatedFeedEntry>,
-        legislationFeedEntries: List<FederatedFeedEntry>
+        legislationFeedEntries: List<FederatedFeedEntry>,
+        citedAuthoritiesInTna: List<String> = emptyList()
     ): String = buildString {
-        appendLine("Execute SWEEP 3 (Historical pre-2001 BAILII cases + Open-Access Commentary via Google Search Grounding) and synthesise the full English & Welsh Legal Research Pack.")
+        appendLine("Execute SWEEP 3 (TNA-First Authority Cascade -> Exhaust TNA -> Trace Cited Cases & Older Precedents on BAILII + Open-Access Commentary) and synthesise the full English & Welsh Legal Research Pack.")
         appendLine()
         appendLine("USER SCENARIO:")
         appendLine(query.trim())
@@ -340,14 +340,22 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         appendLine()
 
         if (tnaFeedEntries.isNotEmpty()) {
-            appendLine("SWEEP 1 RESULTS — THE NATIONAL ARCHIVES FIND CASE LAW (2001–PRESENT ATOM FEED):")
+            appendLine("SWEEP 1 RESULTS — THE NATIONAL ARCHIVES FIND CASE LAW (2001–PRESENT ATOM FEED, SORTED NEWEST-FIRST — PRIORITISE THESE FIRST):")
             tnaFeedEntries.forEachIndexed { idx, entry ->
                 appendLine("${idx + 1}. ${entry.title} | Court: ${entry.courtOrLegislationType} | Date: ${entry.publishedOrUpdated} | URL: ${entry.url}")
                 if (entry.summary.isNotBlank()) appendLine("   Summary: ${entry.summary}")
             }
             appendLine()
         } else {
-            appendLine("SWEEP 1 RESULTS (TNA Atom Feed): None returned directly; rely on Google Search Grounding across caselaw.nationalarchives.gov.uk and bailii.org.")
+            appendLine("SWEEP 1 RESULTS (TNA Atom Feed): None returned directly; search caselaw.nationalarchives.gov.uk FIRST for newest 2001–present rulings before falling back to bailii.org.")
+            appendLine()
+        }
+
+        if (citedAuthoritiesInTna.isNotEmpty()) {
+            appendLine("CASES CITED INSIDE NEWEST TNA AUTHORITIES (TRACE ON BAILII AFTER EXHAUSTING TNA):")
+            citedAuthoritiesInTna.forEachIndexed { idx, cite ->
+                appendLine("${idx + 1}. $cite")
+            }
             appendLine()
         }
 
@@ -360,10 +368,11 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
             appendLine()
         }
 
-        appendLine("SWEEP 3 INSTRUCTIONS (GOOGLE SEARCH GROUNDING & DOCTRINAL DEPTH):")
-        appendLine("- Search site:bailii.org and caselaw.nationalarchives.gov.uk to capture: (1) foundational pre-2001 landmarks, (2) subsequent cases building upon, qualifying, or carving out exceptions for counter-arguments, and (3) recent 2000–present decisions reaffirming or distinguishing the rule.")
-        appendLine("- DO NOT cite only one case per issue. For EVERY triggered legal doctrine, include multiple authorities supporting BOTH the primary argument and counter-arguments/exceptions (for instance, on acceptance by silence, do not stop at *Felthouse v Bindley* — also examine acceptance by conduct/counter-offer principles such as *Brogden v Metropolitan Railway Co* (1877) and modern appellate applications where applicable to the facts).")
-        appendLine("- Merge and deduplicate authorities from Sweep 1 (TNA 2001–present), Sweep 2 (legislation.gov.uk), and Sweep 3 (BAILII & Grounding) so foundational landmarks, counter-argument authorities, and modern rulings appear together without duplicates.")
+        appendLine("SWEEP 3 INSTRUCTIONS (TNA-FIRST -> EXHAUST TNA -> BAILII BACKWARD-CITATION TRACING):")
+        appendLine("- STEP A (TNA FIRST — NEWEST PERSUASIVE & BINDING AUTHORITY FIRST): Open `executiveSummary` and `analysisSections` with the newest relevant binding or persuasive rulings from The National Archives (caselaw.nationalarchives.gov.uk, especially 2015–present and 2001–present). Exhaust all pertinent TNA authorities before relying on older pre-2001 cases.")
+        appendLine("- STEP B (BAILII BACKWARD-CITATION TRACING): Once newer TNA case law is exhausted, use BAILII (`site:bailii.org`) to: (1) retrieve foundational or qualifying precedents explicitly CITED INSIDE those newest TNA judgments (including those listed above), and (2) surface any missing pre-2001 landmarks only where newer TNA authorities do not fully resolve the issue.")
+        appendLine("- STEP C (COMPLETE ARGUMENT & COUNTER-ARGUMENT LINEAGE): Never cite only a single case per issue. Weave together how newer TNA decisions apply, extend, qualify, or distinguish the BAILII-traced precedents to support BOTH primary arguments and counter-arguments (e.g. pairing *Felthouse v Bindley* with *Brogden v Metropolitan Railway Co* (1877) and modern appellate conduct/estoppel authorities where relevant).")
+        appendLine("- Merge and deduplicate Sweep 1 (TNA newest-first), Sweep 2 (legislation.gov.uk), and Sweep 3 (BAILII cited lineage & commentary), strictly sorted Tier 1 -> Tier 5 and newest-first within each tier.")
         appendLine("- For every case, audit currency: court rank, decision age, subsequent judicial treatment, and whether modern statutes (e.g. Consumer Rights Act 2015, Consumer Contracts Regulations 2013, Unfair Contract Terms Act 1977) supersede or modify the common-law rule.")
         appendLine()
         appendLine("WORKSPACE CONTROLS (MUST OBEY STRICTLY):")
@@ -421,7 +430,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
 
     const val COMPACT_SYSTEM_INSTRUCTION: String = """
 You are an expert English & Welsh legal research assistant strictly enforcing stare decisis (Tier 1 UKSC/UKHL -> Tier 2 EWCA -> Tier 3 EWHC -> Tier 4 UKUT/EAT -> Tier 5 UKPC/Scot/NI/Commonwealth marked PERSUASIVE ONLY) and OSCOLA 4th Edition rules (*Party v Party* [Year] Report; footnotes end with '.', standalone citations & tables do NOT).
-For every distinct legal issue, provide a doctrinal lineage (foundational precedent + qualifying/counter-argument authorities + 2000–present reaffirming decisions) without inventing citations or URLs.
+Always lead with the newest binding or persuasive authorities first (TNA 2001–present, especially recent decisions). Only turn to BAILII/pre-2001 cases after exhausting newer TNA authorities, or to trace earlier precedents cited inside those newer TNA rulings to build complete arguments and counter-arguments without inventing citations or URLs.
 """
 
     fun buildSingleCallResearchPrompt(
@@ -429,9 +438,10 @@ For every distinct legal issue, provide a doctrinal lineage (foundational preced
         config: WorkspaceConfig,
         localHints: IssueFraming,
         tnaFeedEntries: List<FederatedFeedEntry>,
-        legislationFeedEntries: List<FederatedFeedEntry>
+        legislationFeedEntries: List<FederatedFeedEntry>,
+        citedAuthoritiesInTna: List<String> = emptyList()
     ): String = buildString {
-        appendLine("Perform BOTH (A) the FACT-TO-ISSUE SPOTTER inside `framing` AND (B) SWEEP 3 (Historical pre-2001 BAILII cases + Open-Access Commentary via Google Search Grounding) + full Research Pack synthesis in ONE JSON response.")
+        appendLine("Perform BOTH (A) the FACT-TO-ISSUE SPOTTER inside `framing` AND (B) SWEEP 3 (TNA-first newest authority -> BAILII backward-citation tracing + Open-Access Commentary) + full Research Pack synthesis in ONE JSON response.")
         appendLine()
         appendLine("LOCAL FEED HINTS:")
         appendLine("- Query Hints: ${localHints.statutorySearchQueries.joinToString(" | ")}")
@@ -443,7 +453,8 @@ For every distinct legal issue, provide a doctrinal lineage (foundational preced
                 config = config,
                 framing = localHints,
                 tnaFeedEntries = tnaFeedEntries,
-                legislationFeedEntries = legislationFeedEntries
+                legislationFeedEntries = legislationFeedEntries,
+                citedAuthoritiesInTna = citedAuthoritiesInTna
             )
         )
         appendLine()
@@ -461,7 +472,8 @@ For every distinct legal issue, provide a doctrinal lineage (foundational preced
         query: String,
         config: WorkspaceConfig,
         tnaFeedEntries: List<FederatedFeedEntry>,
-        legislationFeedEntries: List<FederatedFeedEntry>
+        legislationFeedEntries: List<FederatedFeedEntry>,
+        citedAuthoritiesInTna: List<String> = emptyList()
     ): String = buildString {
         appendLine("Produce a complete English & Welsh Legal Research Pack JSON (including `framing`) for this scenario.")
         appendLine()
@@ -475,9 +487,15 @@ For every distinct legal issue, provide a doctrinal lineage (foundational preced
         }
 
         if (tnaFeedEntries.isNotEmpty()) {
-            appendLine("TNA CASES (2001+):")
-            tnaFeedEntries.take(4).forEachIndexed { idx, e ->
+            appendLine("TNA CASES (NEWEST FIRST — PRIORITISE FIRST):")
+            tnaFeedEntries.take(6).forEachIndexed { idx, e ->
                 appendLine("${idx + 1}. ${e.title} (${e.courtOrLegislationType}, ${e.publishedOrUpdated}) ${e.url}")
+            }
+        }
+        if (citedAuthoritiesInTna.isNotEmpty()) {
+            appendLine("CASES CITED INSIDE TNA JUDGMENTS (TRACE ON BAILII):")
+            citedAuthoritiesInTna.take(6).forEachIndexed { idx, cite ->
+                appendLine("${idx + 1}. $cite")
             }
         }
         if (legislationFeedEntries.isNotEmpty()) {
@@ -490,7 +508,7 @@ For every distinct legal issue, provide a doctrinal lineage (foundational preced
         appendLine()
         appendLine("RULES:")
         appendLine("- Populate `framing`: 3-5 facts, doctrines, causes/defences, limitation alerts, 2 statutory queries, 2 common-law queries, 2-3 statute keywords.")
-        appendLine("- If cases=true, return 5-8 authorities covering foundational rule + qualifying/counter-argument precedents + 2000-present rulings, ranked Tier 1->5. Keep each field concise (1-2 crisp sentences).")
+        appendLine("- If cases=true, lead with the newest TNA 2001–present persuasive/binding authorities first; only fall back to BAILII after exhausting TNA or to retrieve earlier precedents cited inside those newer TNA rulings (5-8 authorities total, ranked Tier 1->5 and newest-first within each tier). Keep each field concise (1-2 crisp sentences).")
         appendLine("- Include all cited cases in `oscolaFootnotes` (ending with '.') and `tableOfCases` (no trailing '.').")
     }
 

@@ -51,6 +51,7 @@ class WorkspacePreferencesRepository(private val context: Context) {
         val GITHUB_MODELS_TOKEN = stringPreferencesKey("github_models_token")
         val OPENAI_PAID_KEY = stringPreferencesKey("openai_paid_key")
         val ANTHROPIC_API_KEY = stringPreferencesKey("anthropic_api_key")
+        val ENABLE_GEMINI_GROUNDING = booleanPreferencesKey("enable_gemini_search_grounding")
     }
 
     val importedSkills: Flow<List<ImportedLegalSkill>> = context.workspaceDataStore.data.map { prefs ->
@@ -99,6 +100,7 @@ class WorkspacePreferencesRepository(private val context: Context) {
             openAiModel = prefs[Keys.OPENAI_MODEL]?.trim()?.takeIf { it.isNotEmpty() }
                 ?: "llama3.1:8b",
             openAiApiKey = prefs[Keys.OPENAI_API_KEY].orEmpty().trim(),
+            enableGeminiSearchGrounding = prefs[Keys.ENABLE_GEMINI_GROUNDING] ?: true,
             autoFailoverEnabled = prefs[Keys.AUTO_FAILOVER_ENABLED] ?: true,
             mistralApiKey = prefs[Keys.MISTRAL_API_KEY].orEmpty().trim(),
             openRouterApiKey = prefs[Keys.OPENROUTER_API_KEY].orEmpty().trim(),
@@ -188,6 +190,7 @@ class WorkspacePreferencesRepository(private val context: Context) {
             prefs[Keys.OPENAI_BASE_URL] = settings.openAiBaseUrl.trim()
             prefs[Keys.OPENAI_MODEL] = settings.openAiModel.trim()
             prefs[Keys.OPENAI_API_KEY] = settings.openAiApiKey.trim()
+            prefs[Keys.ENABLE_GEMINI_GROUNDING] = settings.enableGeminiSearchGrounding
             prefs[Keys.AUTO_FAILOVER_ENABLED] = settings.autoFailoverEnabled
             prefs[Keys.MISTRAL_API_KEY] = settings.mistralApiKey.trim()
             prefs[Keys.OPENROUTER_API_KEY] = settings.openRouterApiKey.trim()

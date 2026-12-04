@@ -2,6 +2,7 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.example.ai.LegalResearchRepository
 import com.example.ai.LegalSystemInstructions
 import com.example.ai.OpenAiCompatibleRestClient
 import com.example.ai.UkLegalSkillsClient
@@ -10,8 +11,11 @@ import com.example.data.FederatedAtomSearchClient
 import com.example.data.ResearchResultSerializer
 import com.example.model.AiEngineProvider
 import com.example.model.AnalysisSection
+import com.example.model.AuthorityCurrencyStatus
 import com.example.model.ByokSettings
+import com.example.model.CaseAuthority
 import com.example.model.CommentarySource
+import com.example.model.FederatedFeedEntry
 import com.example.model.GroundingSource
 import com.example.model.IssueFraming
 import com.example.model.JurisdictionScope
@@ -371,5 +375,109 @@ class ExampleRobolectricTest {
         )
         val ids = settings.buildEfficiencyFailoverChain().map { it.id }
         assertEquals(listOf("gemini"), ids)
+    }
+
+    @Test
+    fun `formatGroundingSkipReason replaces raw quota billing dump with clear explanation`() {
+        val repo = LegalResearchRepository()
+        val raw = "You exceeded your current quota, please check your plan and billing details. https://aistudio.google.com/docs/rate-limits"
+        val formatted = repo.formatGroundingSkipReason(429, raw)
+        assertTrue(formatted.contains("separately from text tokens", ignoreCase = true))
+        assertTrue(!formatted.contains("aistudio.google.com"))
+    }
+
+    @Test
+    fun `extractCitedCasesFromTnaXml extracts LegalDocumentML refs and plain citations excluding self`() {
+        val client = FederatedAtomSearchClient()
+        val sampleXml = """
+            <akomaNtoso xmlns:uk="https://caselaw.nationalarchives.gov.uk/akn">
+              <judgment>
+                <p>Applying <ref uk:type="case" uk:canonical="[1877] 2 App Cas 666">Brogden v Metropolitan Railway Co</ref>
+                and distinguishing <ref uk:canonical="(1862) 11 CBNS 869" uk:type="case">Felthouse v Bindley</ref>.</p>
+                <p>See also Thornton v Shoe Lane Parking Ltd [1971] 2 QB 163 and Modern v Self [2024] EWCA Civ 10.</p>
+              </judgment>
+            </akomaNtoso>
+        """.trimIndent()
+
+        val cited = client.extractCitedCasesFromTnaXml(
+            xml = sampleXml,
+            sourceTitle = "Modern v Self [2024] EWCA Civ 10"
+        )
+        assertTrue(cited.any { it.contains("Brogden v Metropolitan Railway Co") && it.contains("[1877] 2 App Cas 666") })
+        assertTrue(cited.any { it.contains("Felthouse v Bindley") && it.contains("(1862) 11 CBNS 869") })
+        assertTrue(cited.any { it.contains("Thornton v Shoe Lane Parking Ltd [1971] 2 QB 163") })
+        assertTrue(cited.none { it.contains("Modern v Self") })
+    }
+
+    @Test
+    fun `deduplicateAndRankCases sorts newest-first within tier and prefers TNA URLs over BAILII`() {
+        val repo = LegalResearchRepository()
+        fun sampleCase(
+            name: String,
+            citation: String,
+            url: String,
+            tier: Int,
+            year: String
+        ) = CaseAuthority(
+            caseName = name,
+            oscolaCitation = citation,
+            url = url,
+            tier = tier,
+            tierLabel = "Tier $tier",
+            courtName = "Court",
+            decisionYear = year,
+            authorityStatus = AuthorityCurrencyStatus.STRONG_AUTHORITY,
+            currencyExplanation = "Current",
+            subsequentTreatment = "Applied",
+            materialFacts = "Facts",
+            ratioDecidendi = "Ratio",
+            notableObiter = "None"
+        )
+
+        val cases = listOf(
+            sampleCase("Old Co v Old", "*Old Co v Old* [1893] 1 QB 256 (CA)", "https://www.bailii.org/ew/cases/EWCA/1893/1.html", tier = 2, year = "1893"),
+            sampleCase("New Co v New", "*New Co v New* [2024] EWCA Civ 55", "https://www.bailii.org/ew/cases/EWCA/Civ/2024/55.html", tier = 2, year = "2024 (CA)"),
+            sampleCase("New Co v New", "*New Co v New* [2024] EWCA Civ 55", "https://caselaw.nationalarchives.gov.uk/ewca/civ/2024/55", tier = 2, year = "2024"),
+            sampleCase("Supreme Co v Top", "*Supreme Co v Top* [2021] UKSC 9", "https://caselaw.nationalarchives.gov.uk/uksc/2021/9", tier = 1, year = "2021")
+        )
+
+        val ranked = repo.deduplicateAndRankCases(cases)
+        assertEquals(3, ranked.size)
+        assertEquals("Supreme Co v Top", ranked[0].caseName)
+        assertEquals("New Co v New", ranked[1].caseName)
+        assertEquals("https://caselaw.nationalarchives.gov.uk/ewca/civ/2024/55", ranked[1].url)
+        assertEquals("Old Co v Old", ranked[2].caseName)
+    }
+
+    @Test
+    fun `buildSweep3AndSynthesisPrompt enforces TNA-first cascade and BAILII cited lineage section`() {
+        val prompt = LegalSystemInstructions.buildSweep3AndSynthesisPrompt(
+            query = "Acceptance by conduct vs silence",
+            config = WorkspaceConfig(),
+            framing = IssueFraming(
+                chronologicalMaterialFacts = listOf("Offer sent"),
+                legalDoctrinesAndIssues = listOf("Acceptance by silence"),
+                causesOfActionAndProtections = listOf("Contract formation"),
+                limitationAlerts = emptyList(),
+                statutorySearchQueries = listOf("Consumer Rights Act 2015"),
+                commonLawSearchQueries = listOf("acceptance by conduct")
+            ),
+            tnaFeedEntries = listOf(
+                FederatedFeedEntry(
+                    sweepSource = "TNA Find Case Law (2001–Present)",
+                    title = "Alpha Ltd v Beta Ltd [2024] EWCA Civ 12",
+                    url = "https://caselaw.nationalarchives.gov.uk/ewca/civ/2024/12",
+                    courtOrLegislationType = "Court of Appeal",
+                    publishedOrUpdated = "2024-03-01",
+                    summary = "Conduct amounting to acceptance."
+                )
+            ),
+            legislationFeedEntries = emptyList(),
+            citedAuthoritiesInTna = listOf("Brogden v Metropolitan Railway Co (1877) 2 App Cas 666")
+        )
+        assertTrue(prompt.contains("SORTED NEWEST-FIRST — PRIORITISE THESE FIRST"))
+        assertTrue(prompt.contains("CASES CITED INSIDE NEWEST TNA AUTHORITIES (TRACE ON BAILII AFTER EXHAUSTING TNA):"))
+        assertTrue(prompt.contains("Brogden v Metropolitan Railway Co (1877) 2 App Cas 666"))
+        assertTrue(prompt.contains("EXHAUST TNA -> BAILII BACKWARD-CITATION TRACING"))
     }
 }

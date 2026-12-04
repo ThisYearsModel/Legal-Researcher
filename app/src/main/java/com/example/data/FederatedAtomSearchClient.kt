@@ -30,7 +30,8 @@ class FederatedAtomSearchClient {
 
     data class FederatedSweepBundle(
         val tnaEntries: List<FederatedFeedEntry>,
-        val legislationEntries: List<FederatedFeedEntry>
+        val legislationEntries: List<FederatedFeedEntry>,
+        val citedAuthoritiesInTna: List<String> = emptyList()
     )
 
     fun extractLocalSearchHints(query: String): IssueFraming {
@@ -115,9 +116,24 @@ class FederatedAtomSearchClient {
             async { emptyList() }
         }
 
+        val sortedTna = tnaDeferred.await()
+            .sortedByDescending { it.publishedOrUpdated }
+        val legEntries = legDeferred.await()
+
+        val citedInTna = if (config.sourceToggles.bailiiAndTna && sortedTna.isNotEmpty()) {
+            sortedTna.take(2).map { entry ->
+                async(Dispatchers.IO) {
+                    fetchCitedCasesFromTnaJudgment(entry, corsProxyUrl)
+                }
+            }.awaitAll().flatten().distinct().take(10)
+        } else {
+            emptyList()
+        }
+
         FederatedSweepBundle(
-            tnaEntries = tnaDeferred.await(),
-            legislationEntries = legDeferred.await()
+            tnaEntries = sortedTna,
+            legislationEntries = legEntries,
+            citedAuthoritiesInTna = citedInTna
         )
     }
 
@@ -132,8 +148,64 @@ class FederatedAtomSearchClient {
             xml = xmlBody,
             sweepSource = "TNA Find Case Law (2001–Present)",
             defaultType = "Judgment",
-            maxEntries = 5
+            maxEntries = 8
         )
+    }
+
+    private fun fetchCitedCasesFromTnaJudgment(
+        entry: FederatedFeedEntry,
+        corsProxyUrl: String
+    ): List<String> {
+        val base = entry.url.trim().trimEnd('/')
+        if (!base.startsWith("https://caselaw.nationalarchives.gov.uk/", ignoreCase = true)) {
+            return emptyList()
+        }
+        val xmlUrl = if (base.endsWith("/data.xml", ignoreCase = true)) base else "$base/data.xml"
+        val xmlBody = executeGet(
+            url = applyProxyIfConfigured(xmlUrl, corsProxyUrl),
+            acceptHeader = "application/xml, text/xml"
+        ) ?: return emptyList()
+        return extractCitedCasesFromTnaXml(xmlBody, entry.title)
+    }
+
+    internal fun extractCitedCasesFromTnaXml(xml: String, sourceTitle: String): List<String> {
+        if (xml.isBlank()) return emptyList()
+        val found = linkedSetOf<String>()
+        val sourceNorm = sourceTitle.lowercase()
+
+        // 1. LegalDocumentML <ref uk:canonical="..." uk:type="case">Case Name</ref>
+        val refRegex = Regex(
+            """<ref\b[^>]*?(?:uk:type=["']case["'][^>]*?uk:canonical=["']([^"']+)["']|uk:canonical=["']([^"']+)["'][^>]*?uk:type=["']case["'])[^>]*>(.*?)</ref>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+        for (m in refRegex.findAll(xml)) {
+            val canonical = (m.groupValues[1].ifBlank { m.groupValues[2] }).trim()
+            val text = cleanHtmlTags(m.groupValues[3]).take(90)
+            val label = when {
+                text.isNotBlank() && canonical.isNotBlank() && !text.contains(canonical, ignoreCase = true) ->
+                    "$text $canonical"
+                text.isNotBlank() -> text
+                else -> canonical
+            }.trim()
+            if (label.isNotBlank() && !sourceNorm.contains(canonical.lowercase())) {
+                found += label
+            }
+            if (found.size >= 10) return found.toList()
+        }
+
+        // 2. Fallback regex on judgment body text for cited "Party v Party [YYYY] ... / (YYYY) ..."
+        val plain = cleanHtmlTags(xml)
+        val caseCiteRegex = Regex(
+            """([A-Z][A-Za-z0-9'().,&-]{1,40}(?:\s+[A-Za-z0-9'().,&-]{1,25}){0,4}\s+v\s+[A-Z][A-Za-z0-9'().,&-]{1,40}(?:\s+[A-Za-z0-9'().,&-]{1,25}){0,4}\s+(?:\[\d{4}]\s+(?:\d+\s+)?[A-Z][A-Za-z0-9./\s]{1,18}\s+\d+|\(\d{4}\)\s+\d+\s+[A-Z][A-Za-z.\s]{1,14}\s+\d+))"""
+        )
+        for (m in caseCiteRegex.findAll(plain)) {
+            val cite = m.groupValues[1].replace(Regex("\\s+"), " ").trim()
+            if (cite.length in 12..110 && !sourceNorm.contains(cite.take(24).lowercase())) {
+                found += cite
+            }
+            if (found.size >= 10) break
+        }
+        return found.toList()
     }
 
     private fun fetchLegislationFeedForKeyword(
@@ -189,12 +261,15 @@ class FederatedAtomSearchClient {
         }
     }
 
-    private fun executeGet(url: String): String? {
+    private fun executeGet(
+        url: String,
+        acceptHeader: String = "application/atom+xml, application/xml, text/xml"
+    ): String? {
         return try {
             val request = Request.Builder()
                 .url(url)
                 .header("User-Agent", "EWLegalResearchWorkstation/1.0 (Android)")
-                .header("Accept", "application/atom+xml, application/xml, text/xml")
+                .header("Accept", acceptHeader)
                 .build()
             httpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
