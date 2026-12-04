@@ -23,6 +23,7 @@
     </div>
     <div class="topbar-actions">
       <span id="engineStatusPill" class="header-pill">Flash · No Key Set</span>
+      <button id="openCorpusBtn" class="btn-secondary" type="button" aria-label="Open Local Case-Law and Open Research Corpora Vault">📚 Corpora Vault (<span id="corpusCountBadge">0</span>)</button>
       <button id="openSkillsBtn" class="btn-secondary" type="button" aria-label="Open UK Legal Playbooks and Claude Plugins">🧩 Playbooks &amp; Plugins</button>
       <button id="openSettingsBtn" class="btn-header" type="button" aria-label="Open BYOK Settings">⚙ BYOK Settings</button>
     </div>
@@ -197,10 +198,11 @@
       <section id="welcomeCard" class="card welcome-card">
         <h3>Three-Sweep Federated English &amp; Welsh Research</h3>
         <ul class="welcome-list">
+          <li><strong>Step 0 — Local Open Research Corpora (Searched FIRST):</strong> Searches imported open datasets (<code>lexlms/lex_files</code>, Cambridge Law Corpus, LegalDocML XML, JSONL/ZIP) &amp; locally cached rulings in <code>IndexedDB</code> for 0 tokens—automatically skipping redundant web grounding when &ge;3 local hits match.</li>
           <li><strong>Step 1 — Fact-Pattern Issue Spotter:</strong> Extracts chronological material facts, triggered doctrines, Limitation Act 1980 flags, and 4 statutory/common-law search queries.</li>
-          <li><strong>Step 2 — Sweeps 1 &amp; 2 (TNA &amp; legislation.gov.uk):</strong> Queries The National Archives Find Case Law Atom feed (2001–present) and <code>legislation.gov.uk</code> for UK &amp; Senedd Acts.</li>
-          <li><strong>Step 3 — Sweep 3 (BAILII &amp; Commentary):</strong> Grounds pre-2001 common law &amp; open-access commentary via Google Search, deduplicates, ranks Tier 1–5 <em>stare decisis</em>, and formats strict OSCOLA 4th Edition.</li>
-          <li><strong>Zero-Server BYOK &amp; Offline Cache:</strong> API key stays in browser <code>localStorage</code> and completed packs cache in <code>IndexedDB</code> for zero-token revisiting.</li>
+          <li><strong>Step 2 — Sweeps 1 &amp; 2 (TNA, GOV.UK, Judiciary &amp; legislation.gov.uk):</strong> Queries The National Archives Find Case Law Atom feed, GOV.UK Official Tribunals (Employment, Tax, Upper Tribunal), Courts &amp; Tribunals Judiciary, optional EUR-Lex, and <code>legislation.gov.uk</code>.</li>
+          <li><strong>Step 3 — Sweep 3 (BAILII &amp; Commentary):</strong> Grounds pre-2001 common law &amp; open-access commentary via free Tavily or Google Search, deduplicates, ranks Tier 1–5 <em>stare decisis</em>, and formats strict OSCOLA 4th Edition.</li>
+          <li><strong>Zero-Server BYOK &amp; Offline Cache:</strong> Keys stay in browser <code>localStorage</code> and completed packs + offline case corpora stay locally in <code>IndexedDB</code>.</li>
         </ul>
       </section>
     </main>
@@ -370,6 +372,72 @@
       </div>
       <div class="modal-footer">
         <button id="doneSkillsBtn" class="btn-primary" type="button">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Local Case-Law & Open Research Corpora Vault Modal -->
+  <div id="corpusModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="corpusModalTitle">
+    <div class="modal" style="max-width:680px;">
+      <div class="modal-header">
+        <h2 id="corpusModalTitle">Local Case-Law &amp; Open Research Corpora</h2>
+        <button id="closeCorpusBtn" class="icon-btn dark" type="button" aria-label="Close Corpora Vault">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="toggle-card" style="margin-bottom:10px;">
+          <div>
+            <div class="toggle-title">Search Local Corpora FIRST (Token Saver)</div>
+            <div class="toggle-sub">Searches imported open corpora &amp; cached rulings in IndexedDB first. When &ge;3 local hits match, redundant Tavily &amp; Google Search Grounding quota calls are skipped automatically.</div>
+          </div>
+          <input type="checkbox" id="prioritiseLocalCorpusToggle" checked />
+        </label>
+
+        <div class="instructions-box">
+          <h4>Zero-Token Offline Corpus Search</h4>
+          <div style="display:flex;gap:8px;align-items:center;margin-top:6px;">
+            <input id="corpusSearchInput" type="text" placeholder="Search offline judgments (e.g. unfair dismissal, Felthouse, limitation)…" style="flex:1;" />
+            <button id="corpusSearchBtn" class="btn-primary" type="button" style="padding:9px 14px;white-space:nowrap;">Search Local</button>
+          </div>
+          <div id="corpusSearchResults" style="display:flex;flex-direction:column;gap:6px;margin-top:8px;max-height:190px;overflow-y:auto;"></div>
+        </div>
+
+        <label class="field-label" for="corpusLabelInput">Import Open Research Corpus (ZIP, JSONL, JSON, LegalDocML XML, TXT)</label>
+        <input id="corpusLabelInput" type="text" placeholder="Corpus label (e.g. UK Courts LexGLUE / CLC)" value="UK Open Corpus" />
+
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px;">
+          <button id="corpusFileBtn" class="btn-secondary" type="button">📂 Pick Local File (.zip/.jsonl/.json/.xml/.txt)</button>
+          <input id="corpusFileInput" type="file" accept=".zip,.jsonl,.ndjson,.json,.xml,.txt" class="hidden" />
+          <button id="presetLexlmsBtn" class="chip-btn" type="button">Preset: lexlms/lex_files (UK Courts ZIP)</button>
+        </div>
+
+        <label class="field-label" for="corpusUrlInput">Or Download Corpus Directly from Open URL</label>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <input id="corpusUrlInput" type="url" placeholder="https://huggingface.co/datasets/lexlms/lex_files/resolve/main/uk_courts_cases.zip" style="flex:1;min-width:220px;" />
+          <button id="corpusDownloadUrlBtn" class="btn-primary" type="button" style="padding:9px 14px;white-space:nowrap;">Download &amp; Index</button>
+        </div>
+        <p class="muted-small">Supported schemas: Hugging Face <code>lexlms/lex_files</code>, Cambridge Law Corpus, LegalDocML/Akoma Ntoso XML, and generic <code>title</code>/<code>citation</code>/<code>text</code> JSON/JSONL records (capped safely per batch).</p>
+
+        <div style="margin-top:10px;">
+          <span class="field-label">1-Tap Offline Mirror from Free Official UK APIs</span>
+          <div class="preset-row" style="margin-top:6px;">
+            <button id="syncTnaLocalBtn" class="chip-btn" type="button">↻ Mirror TNA Recent Batch</button>
+            <button id="syncGovUkLocalBtn" class="chip-btn" type="button">↻ Mirror GOV.UK Tribunals</button>
+            <button id="syncJudiciaryLocalBtn" class="chip-btn" type="button">↻ Mirror Judiciary.uk</button>
+          </div>
+        </div>
+
+        <div id="corpusStatusMsg" class="instructions-box hidden" style="margin-top:10px;"></div>
+
+        <div class="sidebar-row-between" style="margin-top:12px;">
+          <span class="field-label">Installed Local Vault Buckets (<span id="corpusModalTotal">0</span> rulings)</span>
+          <button id="clearAllCorpusBtn" class="link-btn" type="button">Clear All</button>
+        </div>
+        <div id="corpusBucketsList" style="display:flex;flex-direction:column;gap:6px;max-height:170px;overflow-y:auto;">
+          <p class="muted-small">No local case-law corpus indexed yet.</p>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="doneCorpusBtn" class="btn-primary" type="button">Done</button>
       </div>
     </div>
   </div>

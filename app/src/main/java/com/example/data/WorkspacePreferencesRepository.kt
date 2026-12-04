@@ -51,6 +51,7 @@ class WorkspacePreferencesRepository(private val context: Context) {
         val GROQ_API_KEY = stringPreferencesKey("groq_api_key")
         val ENABLE_GEMINI_GROUNDING = booleanPreferencesKey("enable_gemini_search_grounding")
         val TAVILY_API_KEY = stringPreferencesKey("tavily_api_key")
+        val PRIORITISE_LOCAL_CORPUS = booleanPreferencesKey("prioritise_local_corpus")
     }
 
     val importedSkills: Flow<List<ImportedLegalSkill>> = context.workspaceDataStore.data.map { prefs ->
@@ -106,7 +107,8 @@ class WorkspacePreferencesRepository(private val context: Context) {
             cloudflareAccountId = prefs[Keys.CLOUDFLARE_ACCOUNT_ID].orEmpty().trim(),
             cloudflareApiToken = prefs[Keys.CLOUDFLARE_API_TOKEN].orEmpty().trim(),
             groqApiKey = prefs[Keys.GROQ_API_KEY].orEmpty().trim(),
-            tavilyApiKey = prefs[Keys.TAVILY_API_KEY].orEmpty().trim()
+            tavilyApiKey = prefs[Keys.TAVILY_API_KEY].orEmpty().trim(),
+            prioritiseLocalCorpus = prefs[Keys.PRIORITISE_LOCAL_CORPUS] ?: true
         )
     }
 
@@ -196,6 +198,13 @@ class WorkspacePreferencesRepository(private val context: Context) {
             prefs[Keys.CLOUDFLARE_API_TOKEN] = settings.cloudflareApiToken.trim()
             prefs[Keys.GROQ_API_KEY] = settings.groqApiKey.trim()
             prefs[Keys.TAVILY_API_KEY] = settings.tavilyApiKey.trim()
+            prefs[Keys.PRIORITISE_LOCAL_CORPUS] = settings.prioritiseLocalCorpus
+        }
+    }
+
+    suspend fun setPrioritiseLocalCorpus(enabled: Boolean) {
+        context.workspaceDataStore.edit { prefs ->
+            prefs[Keys.PRIORITISE_LOCAL_CORPUS] = enabled
         }
     }
 

@@ -94,8 +94,13 @@ fun StructuredAnalysisTab(
                         color = MaterialTheme.colorScheme.surfaceVariant,
                         shape = MaterialTheme.shapes.extraSmall
                     ) {
+                        val localPrefix = if (result.localCorpusHitsCount > 0) {
+                            "Local Corpus: ${result.localCorpusHitsCount} · "
+                        } else {
+                            ""
+                        }
                         Text(
-                            text = "${result.modelUsed} · TNA: ${result.tnaFeedHitsCount} · Leg.gov.uk: ${result.legislationFeedHitsCount}",
+                            text = "${result.modelUsed} · ${localPrefix}TNA: ${result.tnaFeedHitsCount} · Leg.gov.uk: ${result.legislationFeedHitsCount}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)

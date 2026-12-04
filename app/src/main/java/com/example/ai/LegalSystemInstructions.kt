@@ -324,9 +324,11 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         tnaFeedEntries: List<FederatedFeedEntry>,
         legislationFeedEntries: List<FederatedFeedEntry>,
         citedAuthoritiesInTna: List<String> = emptyList(),
-        bailiiWebGroundingEntries: List<FederatedFeedEntry> = emptyList()
+        bailiiWebGroundingEntries: List<FederatedFeedEntry> = emptyList(),
+        localCorpusEntries: List<FederatedFeedEntry> = emptyList(),
+        extraTribunalAndJudiciaryEntries: List<FederatedFeedEntry> = emptyList()
     ): String = buildString {
-        appendLine("Execute SWEEP 3 (TNA-First Authority Cascade -> Exhaust TNA -> Trace Cited Cases & Older Precedents on BAILII + Open-Access Commentary) and synthesise the full English & Welsh Legal Research Pack.")
+        appendLine("Execute SWEEP 3 (Local Open Corpora First -> TNA-First Authority Cascade -> Exhaust TNA -> Trace Cited Cases & Older Precedents on BAILII + Open-Access Commentary) and synthesise the full English & Welsh Legal Research Pack.")
         appendLine()
         appendLine("USER SCENARIO:")
         appendLine(query.trim())
@@ -340,6 +342,15 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         appendLine("- Common-Law Queries: ${framing.commonLawSearchQueries.joinToString(" | ")}")
         appendLine()
 
+        if (localCorpusEntries.isNotEmpty()) {
+            appendLine("STEP 0 RESULTS — LOCAL OFFLINE CASE-LAW & OPEN RESEARCH CORPORA (SEARCHED FIRST · 0 API TOKENS — PRIORITISE GROUNDING FROM THESE FIRST):")
+            localCorpusEntries.forEachIndexed { idx, entry ->
+                appendLine("${idx + 1}. ${entry.title} | Court: ${entry.courtOrLegislationType} | Date: ${entry.publishedOrUpdated} | Corpus: ${entry.sweepSource}${if (entry.url.isNotBlank()) " | URL: ${entry.url}" else ""}")
+                if (entry.summary.isNotBlank()) appendLine("   Excerpt: ${entry.summary}")
+            }
+            appendLine()
+        }
+
         if (tnaFeedEntries.isNotEmpty()) {
             appendLine("SWEEP 1 RESULTS — THE NATIONAL ARCHIVES FIND CASE LAW (2001–PRESENT ATOM FEED, SORTED NEWEST-FIRST — PRIORITISE THESE FIRST):")
             tnaFeedEntries.forEachIndexed { idx, entry ->
@@ -349,6 +360,15 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
             appendLine()
         } else {
             appendLine("SWEEP 1 RESULTS (TNA Atom Feed): None returned directly; search caselaw.nationalarchives.gov.uk FIRST for newest 2001–present rulings before falling back to bailii.org.")
+            appendLine()
+        }
+
+        if (extraTribunalAndJudiciaryEntries.isNotEmpty()) {
+            appendLine("SWEEP 1B RESULTS — GOV.UK TRIBUNALS, JUDICIARY.UK & RETAINED EU (PERSUASIVE ONLY):")
+            extraTribunalAndJudiciaryEntries.take(8).forEachIndexed { idx, entry ->
+                appendLine("${idx + 1}. ${entry.title} | Court: ${entry.courtOrLegislationType} | Date: ${entry.publishedOrUpdated} | URL: ${entry.url}")
+                if (entry.summary.isNotBlank()) appendLine("   Summary: ${entry.summary}")
+            }
             appendLine()
         }
 
@@ -378,11 +398,11 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
             appendLine()
         }
 
-        appendLine("SWEEP 3 INSTRUCTIONS (TNA-FIRST -> EXHAUST TNA -> BAILII BACKWARD-CITATION TRACING):")
-        appendLine("- STEP A (TNA FIRST — NEWEST PERSUASIVE & BINDING AUTHORITY FIRST): Open `executiveSummary` and `analysisSections` with the newest relevant binding or persuasive rulings from The National Archives (caselaw.nationalarchives.gov.uk, especially 2015–present and 2001–present). Exhaust all pertinent TNA authorities before relying on older pre-2001 cases.")
-        appendLine("- STEP B (BAILII BACKWARD-CITATION TRACING): Once newer TNA case law is exhausted, use BAILII (`site:bailii.org`) to: (1) retrieve foundational or qualifying precedents explicitly CITED INSIDE those newest TNA judgments (including those listed above), and (2) surface any missing pre-2001 landmarks only where newer TNA authorities do not fully resolve the issue.")
+        appendLine("SWEEP 3 INSTRUCTIONS (LOCAL CORPORA + TNA-FIRST -> EXHAUST TNA -> BAILII BACKWARD-CITATION TRACING):")
+        appendLine("- STEP A (LOCAL CORPORA & TNA FIRST — NEWEST PERSUASIVE & BINDING AUTHORITY FIRST): Ground your `executiveSummary` and `analysisSections` FIRST in the Step 0 Local Open Research Corpora hits and newest relevant rulings from The National Archives (caselaw.nationalarchives.gov.uk, 2015–present and 2001–present) & GOV.UK/Judiciary feeds. Exhaust all pertinent local/TNA authorities before relying on older pre-2001 cases.")
+        appendLine("- STEP B (BAILII BACKWARD-CITATION TRACING): Once local/TNA case law is exhausted, use BAILII (`site:bailii.org`) to: (1) retrieve foundational or qualifying precedents explicitly CITED INSIDE those newest TNA/local judgments (including those listed above), and (2) surface any missing pre-2001 landmarks only where newer authorities do not fully resolve the issue.")
         appendLine("- STEP C (COMPLETE ARGUMENT & COUNTER-ARGUMENT LINEAGE): Never cite only a single case per issue. Weave together how newer TNA decisions apply, extend, qualify, or distinguish the BAILII-traced precedents to support BOTH primary arguments and counter-arguments (e.g. pairing *Felthouse v Bindley* with *Brogden v Metropolitan Railway Co* (1877) and modern appellate conduct/estoppel authorities where relevant).")
-        appendLine("- Merge and deduplicate Sweep 1 (TNA newest-first), Sweep 2 (legislation.gov.uk), and Sweep 3 (BAILII cited lineage & commentary), strictly sorted Tier 1 -> Tier 5 and newest-first within each tier.")
+        appendLine("- Merge and deduplicate Step 0 (Local Corpora), Sweep 1 (TNA newest-first + GOV.UK/Judiciary), Sweep 2 (legislation.gov.uk), and Sweep 3 (BAILII cited lineage & commentary), strictly sorted Tier 1 -> Tier 5 and newest-first within each tier.")
         appendLine("- For every case, audit currency: court rank, decision age, subsequent judicial treatment, and whether modern statutes (e.g. Consumer Rights Act 2015, Consumer Contracts Regulations 2013, Unfair Contract Terms Act 1977) supersede or modify the common-law rule.")
         appendLine()
         appendLine("WORKSPACE CONTROLS (MUST OBEY STRICTLY):")
@@ -396,10 +416,10 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         }
         when (config.jurisdictionScope) {
             JurisdictionScope.EW_STRICT -> appendLine(
-                "- JURISDICTION = ENGLAND & WALES ONLY (STRICT BINDING): Exclude Tier 5 persuasive foreign/Scottish/NI/UKPC authorities unless essential, and if cited mark PERSUASIVE ONLY."
+                "- JURISDICTION = ENGLAND & WALES ONLY (STRICT BINDING): Exclude Tier 5 persuasive foreign/Scottish/NI/UKPC/EU authorities unless essential, and if cited mark PERSUASIVE ONLY."
             )
             JurisdictionScope.INCLUDE_PERSUASIVE -> appendLine(
-                "- JURISDICTION = INCLUDE PERSUASIVE AUTHORITIES: Include relevant UKPC, Scottish (CSIH/CSOH), Northern Irish (NICA/NIQB), and Commonwealth authorities ranked in Tier 5 and explicitly labelled PERSUASIVE ONLY."
+                "- JURISDICTION = INCLUDE PERSUASIVE AUTHORITIES: Include relevant UKPC, Scottish (CSIH/CSOH), Northern Irish (NICA/NIQB), Commonwealth, and retained/pre-2021 EU authorities ranked in Tier 5 and explicitly labelled PERSUASIVE ONLY."
             )
             JurisdictionScope.DEVOLVED_WELSH -> appendLine(
                 "- JURISDICTION = DEVOLVED WELSH LAW FOCUS: Prioritise Senedd Cymru Acts (asc), National Assembly for Wales Acts (anaw), Welsh Statutory Instruments (wsi), and Wales-specific case law."
@@ -439,8 +459,8 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     }
 
     const val COMPACT_SYSTEM_INSTRUCTION: String = """
-You are an expert English & Welsh legal research assistant strictly enforcing stare decisis (Tier 1 UKSC/UKHL -> Tier 2 EWCA -> Tier 3 EWHC -> Tier 4 UKUT/EAT -> Tier 5 UKPC/Scot/NI/Commonwealth marked PERSUASIVE ONLY) and OSCOLA 4th Edition rules (*Party v Party* [Year] Report; footnotes end with '.', standalone citations & tables do NOT).
-Always lead with the newest binding or persuasive authorities first (TNA 2001–present, especially recent decisions). Only turn to BAILII/pre-2001 cases after exhausting newer TNA authorities, or to trace earlier precedents cited inside those newer TNA rulings to build complete arguments and counter-arguments without inventing citations or URLs.
+You are an expert English & Welsh legal research assistant strictly enforcing stare decisis (Tier 1 UKSC/UKHL -> Tier 2 EWCA -> Tier 3 EWHC -> Tier 4 UKUT/EAT -> Tier 5 UKPC/Scot/NI/Commonwealth/EU marked PERSUASIVE ONLY) and OSCOLA 4th Edition rules (*Party v Party* [Year] Report; footnotes end with '.', standalone citations & tables do NOT).
+Prioritise Step 0 Local Open Corpora hits and newest binding or persuasive authorities first (TNA 2001–present, GOV.UK tribunals, Judiciary.uk). Only turn to BAILII/pre-2001 cases after exhausting local/TNA authorities, or to trace earlier precedents cited inside those newer rulings to build complete arguments and counter-arguments without inventing citations or URLs.
 """
 
     fun buildSingleCallResearchPrompt(
@@ -450,9 +470,11 @@ Always lead with the newest binding or persuasive authorities first (TNA 2001–
         tnaFeedEntries: List<FederatedFeedEntry>,
         legislationFeedEntries: List<FederatedFeedEntry>,
         citedAuthoritiesInTna: List<String> = emptyList(),
-        bailiiWebGroundingEntries: List<FederatedFeedEntry> = emptyList()
+        bailiiWebGroundingEntries: List<FederatedFeedEntry> = emptyList(),
+        localCorpusEntries: List<FederatedFeedEntry> = emptyList(),
+        extraTribunalAndJudiciaryEntries: List<FederatedFeedEntry> = emptyList()
     ): String = buildString {
-        appendLine("Perform BOTH (A) the FACT-TO-ISSUE SPOTTER inside `framing` AND (B) SWEEP 3 (TNA-first newest authority -> BAILII backward-citation tracing + Open-Access Commentary) + full Research Pack synthesis in ONE JSON response.")
+        appendLine("Perform BOTH (A) the FACT-TO-ISSUE SPOTTER inside `framing` AND (B) SWEEP 3 (Local Open Corpora First -> TNA-first newest authority -> BAILII backward-citation tracing + Open-Access Commentary) + full Research Pack synthesis in ONE JSON response.")
         appendLine()
         appendLine("LOCAL FEED HINTS:")
         appendLine("- Query Hints: ${localHints.statutorySearchQueries.joinToString(" | ")}")
@@ -466,7 +488,9 @@ Always lead with the newest binding or persuasive authorities first (TNA 2001–
                 tnaFeedEntries = tnaFeedEntries,
                 legislationFeedEntries = legislationFeedEntries,
                 citedAuthoritiesInTna = citedAuthoritiesInTna,
-                bailiiWebGroundingEntries = bailiiWebGroundingEntries
+                bailiiWebGroundingEntries = bailiiWebGroundingEntries,
+                localCorpusEntries = localCorpusEntries,
+                extraTribunalAndJudiciaryEntries = extraTribunalAndJudiciaryEntries
             )
         )
         appendLine()
@@ -486,7 +510,9 @@ Always lead with the newest binding or persuasive authorities first (TNA 2001–
         tnaFeedEntries: List<FederatedFeedEntry>,
         legislationFeedEntries: List<FederatedFeedEntry>,
         citedAuthoritiesInTna: List<String> = emptyList(),
-        bailiiWebGroundingEntries: List<FederatedFeedEntry> = emptyList()
+        bailiiWebGroundingEntries: List<FederatedFeedEntry> = emptyList(),
+        localCorpusEntries: List<FederatedFeedEntry> = emptyList(),
+        extraTribunalAndJudiciaryEntries: List<FederatedFeedEntry> = emptyList()
     ): String = buildString {
         appendLine("Produce a complete English & Welsh Legal Research Pack JSON (including `framing`) for this scenario.")
         appendLine()
@@ -499,9 +525,22 @@ Always lead with the newest binding or persuasive authorities first (TNA 2001–
             appendLine(compactLens)
         }
 
+        if (localCorpusEntries.isNotEmpty()) {
+            appendLine("STEP 0 LOCAL OPEN CORPORA (PRIORITISE FIRST · 0 TOKEN RETRIEVAL):")
+            localCorpusEntries.take(6).forEachIndexed { idx, e ->
+                appendLine("${idx + 1}. ${e.title} (${e.courtOrLegislationType}, ${e.publishedOrUpdated}) ${e.url}")
+                if (e.summary.isNotBlank()) appendLine("   ${e.summary.take(240)}")
+            }
+        }
         if (tnaFeedEntries.isNotEmpty()) {
             appendLine("TNA CASES (NEWEST FIRST — PRIORITISE FIRST):")
             tnaFeedEntries.take(6).forEachIndexed { idx, e ->
+                appendLine("${idx + 1}. ${e.title} (${e.courtOrLegislationType}, ${e.publishedOrUpdated}) ${e.url}")
+            }
+        }
+        if (extraTribunalAndJudiciaryEntries.isNotEmpty()) {
+            appendLine("GOV.UK TRIBUNALS / JUDICIARY.UK / EUR-LEX:")
+            extraTribunalAndJudiciaryEntries.take(5).forEachIndexed { idx, e ->
                 appendLine("${idx + 1}. ${e.title} (${e.courtOrLegislationType}, ${e.publishedOrUpdated}) ${e.url}")
             }
         }
@@ -528,7 +567,7 @@ Always lead with the newest binding or persuasive authorities first (TNA 2001–
         appendLine()
         appendLine("RULES:")
         appendLine("- Populate `framing`: 3-5 facts, doctrines, causes/defences, limitation alerts, 2 statutory queries, 2 common-law queries, 2-3 statute keywords.")
-        appendLine("- If cases=true, lead with the newest TNA 2001–present persuasive/binding authorities first; only fall back to BAILII after exhausting TNA or to retrieve earlier precedents cited inside those newer TNA rulings (5-8 authorities total, ranked Tier 1->5 and newest-first within each tier). Keep each field concise (1-2 crisp sentences).")
+        appendLine("- If cases=true, ground first in Step 0 Local Open Corpora + newest TNA/GOV.UK/Judiciary authorities; only fall back to BAILII after exhausting them or to retrieve earlier precedents cited inside those newer rulings (5-8 authorities total, ranked Tier 1->5 and newest-first within each tier). Keep each field concise (1-2 crisp sentences).")
         appendLine("- Include all cited cases in `oscolaFootnotes` (ending with '.') and `tableOfCases` (no trailing '.').")
     }
 

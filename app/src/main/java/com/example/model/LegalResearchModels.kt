@@ -155,7 +155,8 @@ data class ByokSettings(
     val cloudflareAccountId: String = "",
     val cloudflareApiToken: String = "",
     val groqApiKey: String = "",
-    val tavilyApiKey: String = ""
+    val tavilyApiKey: String = "",
+    val prioritiseLocalCorpus: Boolean = true
 ) {
     val hasFreeWebGrounding: Boolean
         get() = tavilyApiKey.isNotBlank()
@@ -395,8 +396,45 @@ data class LegalResearchResult(
     val modelUsed: String,
     val tnaFeedHitsCount: Int = 0,
     val legislationFeedHitsCount: Int = 0,
+    val localCorpusHitsCount: Int = 0,
     val servedFromCache: Boolean = false,
     val cachedAtMillis: Long? = null
+)
+
+data class LocalCaseLawRecord(
+    val docKey: String,
+    val corpusName: String,
+    val title: String,
+    val citation: String = "",
+    val court: String = "",
+    val decisionYear: Int = 0,
+    val publishedDate: String = "",
+    val url: String = "",
+    val summary: String = "",
+    val fullTextExcerpt: String = "",
+    val citedCases: String = "",
+    val isUserCorpus: Boolean = false,
+    val addedAtMillis: Long = System.currentTimeMillis()
+)
+
+data class LocalCorpusBucket(
+    val corpusName: String,
+    val count: Int,
+    val isUserCorpus: Boolean
+)
+
+data class LocalCorpusStats(
+    val totalCount: Int = 0,
+    val userCorpusCount: Int = 0,
+    val autoCachedCount: Int = 0,
+    val buckets: List<LocalCorpusBucket> = emptyList()
+)
+
+data class CorpusImportResult(
+    val corpusName: String,
+    val importedCount: Int,
+    val skippedCount: Int,
+    val truncatedByLimit: Boolean = false
 )
 
 data class RecentSearchSummary(
@@ -417,12 +455,12 @@ enum class PipelineStage(val title: String, val detail: String) {
         detail = "Extracting chronological material facts, legal doctrines, Limitation Act 1980 flags & 4 statutory/common-law search queries..."
     ),
     STAGE_B_FEDERATED_SWEEPS(
-        title = "Step 2: Sweeps 1 & 2 (TNA & legislation.gov.uk)",
-        detail = "Querying The National Archives Find Case Law Atom feed (2001–present) and legislation.gov.uk statutes..."
+        title = "Step 0–2: Local Vault, UK Feeds & Statutes",
+        detail = "Searching Local Open Corpora FIRST (0 tokens), then TNA, GOV.UK Tribunals, Judiciary.uk, EUR-Lex & legislation.gov.uk..."
     ),
     STAGE_C_GROUNDED_SYNTHESIS(
         title = "Step 3: Sweep 3 (BAILII & Commentary) + Precedent Audit",
-        detail = "Running Google Search Grounding across pre-2001 BAILII & open-access commentary, deduplicating, ranking stare decisis & scoring currency..."
+        detail = "Synthesising authorities, checking pre-2001 BAILII & open-access commentary, ranking stare decisis & scoring currency..."
     )
 }
 
@@ -435,6 +473,7 @@ sealed interface ResearchUiState {
     data class Success(val result: LegalResearchResult) : ResearchUiState
     data class Error(
         val message: String,
-        val partialFraming: IssueFraming? = null
+        val partialFraming: IssueFraming? = null,
+        val zeroTokenFeedHits: List<FederatedFeedEntry> = emptyList()
     ) : ResearchUiState
 }

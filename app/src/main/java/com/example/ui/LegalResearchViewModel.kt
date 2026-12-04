@@ -1,25 +1,31 @@
 package com.example.ui
 
 import android.app.Application
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.LegalResearchRepository
 import com.example.ai.isFirebaseConfigured
 import com.example.data.LegalResearchDatabase
+import com.example.data.LocalCaseLawRepository
 import com.example.data.ResearchCacheRepository
 import com.example.data.WorkspacePreferencesRepository
 import com.example.model.ByokSettings
+import com.example.model.FederatedFeedEntry
 import com.example.model.ImportedLegalSkill
 import com.example.model.JurisdictionScope
 import com.example.model.LegalPlaybook
 import com.example.model.LegalResearchResult
+import com.example.model.LocalCorpusStats
 import com.example.model.PipelineStage
 import com.example.model.RecentSearchSummary
 import com.example.model.ResearchMode
 import com.example.model.ResearchUiState
 import com.example.model.WorkspaceConfig
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,8 +49,11 @@ class LegalResearchViewModel(application: Application) : AndroidViewModel(applic
     private val cacheRepo = ResearchCacheRepository(
         LegalResearchDatabase.getInstance(application.applicationContext).researchCacheDao()
     )
+    private val localCorpusRepo = LocalCaseLawRepository.getInstance(application.applicationContext)
     private val researchRepo = LegalResearchRepository()
     val isFirebaseAvailable: Boolean = isFirebaseConfigured(application.applicationContext)
+
+    val localCorpusStats: StateFlow<LocalCorpusStats> = localCorpusRepo.stats
 
     val workspaceConfig: StateFlow<WorkspaceConfig> = prefsRepo.workspaceConfig.stateIn(
         scope = viewModelScope,
@@ -78,6 +87,15 @@ class LegalResearchViewModel(application: Application) : AndroidViewModel(applic
 
     private val _selectedTabIndex = MutableStateFlow(0)
     val selectedTabIndex: StateFlow<Int> = _selectedTabIndex.asStateFlow()
+
+    private val _localCorpusSearchResults = MutableStateFlow<List<FederatedFeedEntry>>(emptyList())
+    val localCorpusSearchResults: StateFlow<List<FederatedFeedEntry>> = _localCorpusSearchResults.asStateFlow()
+
+    private val _corpusBusy = MutableStateFlow(false)
+    val corpusBusy: StateFlow<Boolean> = _corpusBusy.asStateFlow()
+
+    private val _corpusStatusMessage = MutableStateFlow<String?>(null)
+    val corpusStatusMessage: StateFlow<String?> = _corpusStatusMessage.asStateFlow()
 
     private var activeResearchJob: Job? = null
 
@@ -161,6 +179,122 @@ class LegalResearchViewModel(application: Application) : AndroidViewModel(applic
         viewModelScope.launch { prefsRepo.saveByokSettings(settings) }
     }
 
+    fun setPrioritiseLocalCorpus(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setPrioritiseLocalCorpus(enabled) }
+    }
+
+    fun searchLocalCorpusOffline(query: String) {
+        val cleaned = query.trim()
+        if (cleaned.isEmpty()) {
+            _localCorpusSearchResults.value = emptyList()
+            return
+        }
+        viewModelScope.launch {
+            _corpusBusy.value = true
+            _corpusStatusMessage.value = null
+            val hits = runCatching {
+                localCorpusRepo.searchLocalCorpus(listOf(cleaned), maxResults = 12)
+            }.getOrDefault(emptyList())
+            _localCorpusSearchResults.value = hits
+            _corpusStatusMessage.value = if (hits.isEmpty()) {
+                "No offline matches found for '$cleaned'. Try importing an Open Research Corpus or syncing TNA/GOV.UK feeds."
+            } else {
+                "Found ${hits.size} offline judgment(s) using 0 API tokens."
+            }
+            _corpusBusy.value = false
+        }
+    }
+
+    fun importCorpusFromUri(uri: Uri, corpusName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _corpusBusy.value = true
+            _corpusStatusMessage.value = null
+            runCatching {
+                val app = getApplication<Application>()
+                val fileName = resolveDisplayFileName(app, uri) ?: "corpus.jsonl"
+                app.contentResolver.openInputStream(uri)?.use { stream ->
+                    localCorpusRepo.importFromStream(
+                        corpusName = corpusName,
+                        fileName = fileName,
+                        inputStream = stream
+                    )
+                } ?: throw IllegalStateException("Could not open selected corpus file.")
+            }.onSuccess { res ->
+                val trunc = if (res.truncatedByLimit) " (capped at batch limit)" else ""
+                _corpusStatusMessage.value = "Indexed ${res.importedCount} case(s) into '${res.corpusName}'$trunc."
+            }.onFailure { err ->
+                _corpusStatusMessage.value = "Import failed: ${err.message ?: "unknown error"}"
+            }
+            _corpusBusy.value = false
+        }
+    }
+
+    fun importCorpusFromUrl(url: String, corpusName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _corpusBusy.value = true
+            _corpusStatusMessage.value = null
+            runCatching {
+                localCorpusRepo.importFromUrl(corpusName = corpusName, url = url)
+            }.onSuccess { res ->
+                val trunc = if (res.truncatedByLimit) " (capped at batch limit)" else ""
+                _corpusStatusMessage.value = "Downloaded & indexed ${res.importedCount} case(s) into '${res.corpusName}'$trunc."
+            }.onFailure { err ->
+                _corpusStatusMessage.value = "Download failed: ${err.message ?: "check URL & connection"}"
+            }
+            _corpusBusy.value = false
+        }
+    }
+
+    fun syncLiveDatabaseToLocal(sourceType: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _corpusBusy.value = true
+            _corpusStatusMessage.value = null
+            val byok = runCatching { prefsRepo.byokSettings.first() }.getOrDefault(byokSettings.value)
+            runCatching {
+                researchRepo.syncLiveDatabaseToLocalCorpus(
+                    localCorpusRepo = localCorpusRepo,
+                    corsProxyUrl = byok.corsProxyUrl,
+                    sourceType = sourceType
+                )
+            }.onSuccess { count ->
+                _corpusStatusMessage.value = if (count > 0) {
+                    "Synced $count live rulings from ${sourceType.uppercase()} into local offline SQLite FTS4."
+                } else {
+                    "No new rulings returned from ${sourceType.uppercase()} feed right now."
+                }
+            }.onFailure { err ->
+                _corpusStatusMessage.value = "Sync failed: ${err.message ?: "network error"}"
+            }
+            _corpusBusy.value = false
+        }
+    }
+
+    fun deleteLocalCorpusBucket(corpusName: String?) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _corpusBusy.value = true
+            localCorpusRepo.clearCorpus(corpusName)
+            _localCorpusSearchResults.value = emptyList()
+            _corpusStatusMessage.value = if (corpusName.isNullOrBlank()) {
+                "Cleared all locally indexed case-law corpora."
+            } else {
+                "Removed '$corpusName' from offline vault."
+            }
+            _corpusBusy.value = false
+        }
+    }
+
+    private fun resolveDisplayFileName(app: Application, uri: Uri): String? {
+        runCatching {
+            app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) return c.getString(idx)
+                }
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')
+    }
+
     fun cancelResearch() {
         activeResearchJob?.cancel()
         activeResearchJob = null
@@ -210,6 +344,7 @@ class LegalResearchViewModel(application: Application) : AndroidViewModel(applic
                 .getOrDefault(byokSettings.value)
 
             var currentFraming = (_uiState.value as? ResearchUiState.Running)?.partialFraming
+            var currentZeroTokenHits: List<FederatedFeedEntry> = emptyList()
             try {
                 // Zero-token Room offline cache check
                 if (!forceRefresh) {
@@ -221,18 +356,25 @@ class LegalResearchViewModel(application: Application) : AndroidViewModel(applic
                     }
                 }
 
-                // Step 1 & 2 (0 API tokens): Local keyword extraction + Parallel Federated Sweeps 1 & 2
+                // Step 0, 1 & 2 (0 API tokens): Local keyword extraction + Local Corpora + Live UK/EU Feeds
                 val localHints = researchRepo.extractLocalSearchHints(query)
+                currentFraming = localHints
                 _uiState.value = ResearchUiState.Running(
                     stage = PipelineStage.STAGE_B_FEDERATED_SWEEPS,
-                    partialFraming = null
+                    partialFraming = localHints
                 )
-                val sweepsBundle = researchRepo.runFederatedSweeps1And2(localHints, config, byok)
+                val sweepsBundle = researchRepo.runFederatedSweeps1And2(
+                    framing = localHints,
+                    config = config,
+                    byok = byok,
+                    localCorpusRepo = localCorpusRepo
+                )
+                currentZeroTokenHits = researchRepo.collectZeroTokenFeedEntries(sweepsBundle)
 
                 // Step 3 (1 Single AI Call): Fact-Pattern Issue Spotter + Sweep 3 Grounding + Synthesis
                 _uiState.value = ResearchUiState.Running(
                     stage = PipelineStage.STAGE_C_GROUNDED_SYNTHESIS,
-                    partialFraming = null
+                    partialFraming = localHints
                 )
                 val result = researchRepo.runSingleCallResearch(
                     query = query,
@@ -248,18 +390,28 @@ class LegalResearchViewModel(application: Application) : AndroidViewModel(applic
                 _selectedTabIndex.value = 0
                 _uiState.value = ResearchUiState.Success(result)
             } catch (e: TimeoutCancellationException) {
-                Log.e(TAG, "Legal research timed out", e)
+                Log.w(TAG, "Legal research timed out", e)
                 _uiState.value = ResearchUiState.Error(
                     message = "Research request timed out while querying authorities. Please refine or retry your query.",
-                    partialFraming = currentFraming
+                    partialFraming = currentFraming,
+                    zeroTokenFeedHits = currentZeroTokenHits
                 )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Legal research failed", e)
+                val msg = e.localizedMessage ?: "Failed to retrieve legal authorities."
+                val isExpectedQuotaOrConfig = researchRepo.isSpendCapError(msg) ||
+                    "all configured ai engines" in msg.lowercase() ||
+                    "no ai api key configured" in msg.lowercase()
+                if (isExpectedQuotaOrConfig) {
+                    Log.w(TAG, "AI synthesis paused due to provider quota/config: $msg")
+                } else {
+                    Log.e(TAG, "Legal research failed", e)
+                }
                 _uiState.value = ResearchUiState.Error(
-                    message = e.localizedMessage ?: "Failed to retrieve legal authorities.",
-                    partialFraming = currentFraming
+                    message = msg,
+                    partialFraming = currentFraming,
+                    zeroTokenFeedHits = currentZeroTokenHits
                 )
             }
         }

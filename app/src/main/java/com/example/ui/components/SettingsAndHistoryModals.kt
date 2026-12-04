@@ -119,7 +119,8 @@ fun ByokSettingsDialog(
         cloudflareAccountId = cloudflareAccountId.trim(),
         cloudflareApiToken = cloudflareApiToken.trim(),
         groqApiKey = groqApiKey.trim(),
-        tavilyApiKey = tavilyApiKey.trim()
+        tavilyApiKey = tavilyApiKey.trim(),
+        prioritiseLocalCorpus = currentSettings.prioritiseLocalCorpus
     )
     val draftChain = draftSettings.buildEfficiencyFailoverChain()
 

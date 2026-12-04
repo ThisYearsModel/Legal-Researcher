@@ -110,6 +110,7 @@ object ResearchResultSerializer {
             put("modelUsed", result.modelUsed)
             put("tnaFeedHitsCount", result.tnaFeedHitsCount)
             put("legislationFeedHitsCount", result.legislationFeedHitsCount)
+            put("localCorpusHitsCount", result.localCorpusHitsCount)
         }
         return root.toString()
     }
@@ -233,6 +234,7 @@ object ResearchResultSerializer {
             modelUsed = root.optString("modelUsed", ""),
             tnaFeedHitsCount = root.optInt("tnaFeedHitsCount", 0),
             legislationFeedHitsCount = root.optInt("legislationFeedHitsCount", 0),
+            localCorpusHitsCount = root.optInt("localCorpusHitsCount", 0),
             servedFromCache = cachedAtMillis != null,
             cachedAtMillis = cachedAtMillis
         )

@@ -8,7 +8,9 @@ import com.example.ai.OpenAiCompatibleRestClient
 import com.example.ai.UkLegalSkillsClient
 import com.example.ai.optCleanString
 import com.example.data.FederatedAtomSearchClient
+import com.example.data.LocalCaseLawRepository
 import com.example.data.ResearchResultSerializer
+import kotlinx.coroutines.runBlocking
 import com.example.model.AiEngineProvider
 import com.example.model.AnalysisSection
 import com.example.model.AuthorityCurrencyStatus
@@ -584,4 +586,224 @@ class ExampleRobolectricTest {
         assertTrue(prompt.contains("SWEEP 3 LIVE RESULTS — BAILII & UK LEGAL WEB GROUNDING (TAVILY FREE SEARCH):"))
         assertTrue(prompt.contains("https://www.bailii.org/uk/cases/UKHL/1877/1.html"))
     }
+
+    @Test
+    fun `localCorpus imports JSONL JSON and LegalDocML XML into SQLite FTS4 and ranks user corpus first`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = LocalCaseLawRepository.getInstance(context)
+        repo.clearCorpus(null)
+
+        val jsonl = """
+            {"case_id":"uksc_2022_1","title":"Smith v Jones Ltd","citation":"[2022] UKSC 15","court":"UK Supreme Court","year":2022,"text":"An unfair dismissal claim involving breach of mutual trust and confidence under English employment law."}
+            {"case_id":"ewca_2018_4","title":"Old Co v Worker","citation":"[2018] EWCA Civ 9","court":"Court of Appeal","year":2018,"text":"Earlier mutual trust and unfair dismissal appeal."}
+        """.trimIndent()
+        val importRes = repo.importFromStream(
+            corpusName = "Test LexGLUE UK",
+            fileName = "uk_courts_cases.jsonl",
+            inputStream = jsonl.byteInputStream()
+        )
+        assertEquals(2, importRes.importedCount)
+
+        val xml = """
+            <akomaNtoso xmlns:uk="https://caselaw.nationalarchives.gov.uk/akn">
+              <meta><FRBRdate date="2024-02-10"/></meta>
+              <title>Modern Worker v Employer [2024] EAT 11</title>
+              <judgment><p>Applying <ref uk:type="case" uk:canonical="[2022] UKSC 15">Smith v Jones Ltd</ref> on constructive unfair dismissal.</p></judgment>
+            </akomaNtoso>
+        """.trimIndent()
+        val xmlRes = repo.importFromStream(
+            corpusName = "Test LegalDocML",
+            fileName = "eat_2024_11.xml",
+            inputStream = xml.byteInputStream()
+        )
+        assertEquals(1, xmlRes.importedCount)
+
+        val hits = repo.searchLocalCorpus(listOf("unfair dismissal"), maxResults = 5)
+        assertEquals(3, hits.size)
+        // Sorted newest-first within user corpus: 2024 -> 2022 -> 2018
+        assertTrue(hits[0].title.contains("Modern Worker v Employer"))
+        assertTrue(hits[1].title.contains("Smith v Jones Ltd"))
+        assertTrue(hits[2].title.contains("Old Co v Worker"))
+        assertTrue(hits[0].summary.contains("unfair dismissal", ignoreCase = true))
+
+        // Verify User Open Corpus (isUserCorpus=true) ranks ahead of Auto-Cached Live Feed (isUserCorpus=false)
+        repo.upsertRecords(
+            records = listOf(
+                com.example.model.LocalCaseLawRecord(
+                    docKey = "",
+                    corpusName = "Auto-Cached Live",
+                    title = "Cached Co v Claimant [2025] EWCA Civ 1",
+                    citation = "[2025] EWCA Civ 1",
+                    court = "Court of Appeal",
+                    decisionYear = 2025,
+                    publishedDate = "2025-01-10",
+                    url = "https://caselaw.nationalarchives.gov.uk/ewca/civ/2025/1",
+                    summary = "Unfair dismissal appeal in auto-cached live feed.",
+                    fullTextExcerpt = "Unfair dismissal appeal in auto-cached live feed.",
+                    isUserCorpus = false
+                )
+            ),
+            isUserCorpus = false
+        )
+        val prioritizedHits = repo.searchLocalCorpus(listOf("unfair dismissal"), maxResults = 5)
+        assertEquals(4, prioritizedHits.size)
+        assertTrue(prioritizedHits[0].sweepSource.startsWith("Local Open Corpus"))
+        assertTrue(prioritizedHits[3].title.contains("Cached Co v Claimant"))
+
+        repo.clearCorpus("Test LegalDocML")
+        assertEquals(3, repo.stats.value.totalCount)
+        repo.clearCorpus(null)
+        assertEquals(0, repo.stats.value.totalCount)
+    }
+
+    @Test
+    fun `parseGovUkSearchJson Judiciary and EurLex parsers decode live UK and EU feeds`() {
+        val client = FederatedAtomSearchClient()
+
+        val govJson = """
+            {
+              "results": [
+                {
+                  "title": "Ms A v Acme Ltd: 2200123/2024",
+                  "link": "/employment-tribunal-decisions/ms-a-v-acme-ltd-2200123-2024",
+                  "description": "<p>Unfair dismissal and wrongful dismissal judgment.</p>",
+                  "public_timestamp": "2024-09-12T10:00:00Z"
+                }
+              ]
+            }
+        """.trimIndent()
+        val govHits = client.parseGovUkSearchJson(govJson, "Employment Tribunal (GOV.UK)")
+        assertEquals(1, govHits.size)
+        assertEquals("https://www.gov.uk/employment-tribunal-decisions/ms-a-v-acme-ltd-2200123-2024", govHits[0].url)
+        assertEquals("2024-09-12", govHits[0].publishedOrUpdated)
+
+        val judJson = """
+            [
+              {
+                "date": "2024-11-04T09:30:00",
+                "link": "https://www.judiciary.uk/judgments/sample-sentencing-remarks/",
+                "title": {"rendered": "R v Bloggs &#8211; Sentencing Remarks"},
+                "excerpt": {"rendered": "<p>High Court sentencing remarks in fraud trial.</p>"}
+              }
+            ]
+        """.trimIndent()
+        val judHits = client.parseJudiciaryWpJson(judJson)
+        assertEquals(1, judHits.size)
+        assertTrue(judHits[0].title.contains("Sentencing Remarks"))
+        assertEquals("2024-11-04", judHits[0].publishedOrUpdated)
+
+        val eurJson = """
+            {
+              "results": {
+                "bindings": [
+                  {
+                    "work": {"value": "http://publications.europa.eu/resource/cellar/abc"},
+                    "title": {"value": "Case C-311/18 Schrems II GDPR transfer"},
+                    "date": {"value": "2020-07-16"}
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val eurHits = client.parseEurLexSparqlJson(eurJson)
+        assertEquals(1, eurHits.size)
+        assertTrue(eurHits[0].sweepSource.contains("Tier 5 Persuasive"))
+    }
+
+    @Test
+    fun `prompts place STEP 0 local open corpora before TNA and BAILII sweeps`() {
+        val localHit = FederatedFeedEntry(
+            sweepSource = "Local Open Corpus (UK Courts)",
+            title = "Guest Services Ltd v Shelmerdine [2020] EWCA Civ 85",
+            url = "https://caselaw.nationalarchives.gov.uk/ewca/civ/2020/85",
+            courtOrLegislationType = "Court of Appeal",
+            publishedOrUpdated = "2020-02-04",
+            summary = "Restrictive covenant construction."
+        )
+        val fullPrompt = LegalSystemInstructions.buildSweep3AndSynthesisPrompt(
+            query = "Restrictive covenant enforceability",
+            config = WorkspaceConfig(),
+            framing = IssueFraming(emptyList(), listOf("Restraint of trade"), emptyList(), emptyList(), emptyList(), emptyList()),
+            tnaFeedEntries = emptyList(),
+            legislationFeedEntries = emptyList(),
+            localCorpusEntries = listOf(localHit)
+        )
+        val compactPrompt = LegalSystemInstructions.buildCompactSingleCallPrompt(
+            query = "Restrictive covenant enforceability",
+            config = WorkspaceConfig(),
+            tnaFeedEntries = emptyList(),
+            legislationFeedEntries = emptyList(),
+            localCorpusEntries = listOf(localHit)
+        )
+        assertTrue(fullPrompt.contains("STEP 0 RESULTS — LOCAL OFFLINE CASE-LAW & OPEN RESEARCH CORPORA"))
+        assertTrue(fullPrompt.indexOf("STEP 0 RESULTS") < fullPrompt.indexOf("SWEEP 1 RESULT"))
+        assertTrue(compactPrompt.contains("STEP 0 LOCAL OPEN CORPORA"))
+    }
+
+    @Test
+    fun `collectZeroTokenFeedEntries deduplicates URLs and spendCap error formatting guides user`() {
+        val repo = LegalResearchRepository()
+        val bundle = FederatedAtomSearchClient.FederatedSweepBundle(
+            localCorpusEntries = listOf(
+                FederatedFeedEntry(
+                    sweepSource = "Local Open Corpus",
+                    title = "Smith v Jones [2024] UKSC 1",
+                    url = "https://caselaw.nationalarchives.gov.uk/uksc/2024/1",
+                    courtOrLegislationType = "UK Supreme Court",
+                    publishedOrUpdated = "2024-01-15",
+                    summary = "Local corpus match."
+                )
+            ),
+            tnaEntries = listOf(
+                FederatedFeedEntry(
+                    sweepSource = "TNA Find Case Law",
+                    title = "Smith v Jones [2024] UKSC 1",
+                    url = "https://caselaw.nationalarchives.gov.uk/uksc/2024/1",
+                    courtOrLegislationType = "UK Supreme Court",
+                    publishedOrUpdated = "2024-01-15",
+                    summary = "Duplicate TNA entry."
+                ),
+                FederatedFeedEntry(
+                    sweepSource = "TNA Find Case Law",
+                    title = "Brown v Regulator [2025] EWCA Civ 42",
+                    url = "https://caselaw.nationalarchives.gov.uk/ewca/civ/2025/42",
+                    courtOrLegislationType = "Court of Appeal",
+                    publishedOrUpdated = "2025-03-01",
+                    summary = "Live feed hit."
+                )
+            ),
+            legislationEntries = emptyList(),
+            govUkTribunalEntries = listOf(
+                FederatedFeedEntry(
+                    sweepSource = "Employment Tribunal (GOV.UK)",
+                    title = "A v B [2024] ET 1",
+                    url = "https://www.gov.uk/employment-tribunal-decisions/a-v-b",
+                    courtOrLegislationType = "Employment Tribunal",
+                    publishedOrUpdated = "2024-06-01",
+                    summary = "Tribunal decision."
+                )
+            )
+        )
+
+        val collected = repo.collectZeroTokenFeedEntries(bundle)
+        assertEquals(3, collected.size)
+        assertEquals("Local Open Corpus", collected[0].sweepSource)
+
+        assertTrue(
+            repo.isSpendCapError(
+                "Your project has exceeded its monthly spending cap. Please go to AI Studio at https://ai.studio/spend"
+            )
+        )
+
+        val formatted = repo.formatActionableAiFailureMessage(
+            failoverFailures = listOf(
+                "Built-in Gemini: Your project has exceeded its monthly spending cap. Please go to AI Studio at https://ai.studio/spend"
+            ),
+            zeroTokenHitCount = collected.size
+        )
+        assertTrue(formatted.contains("https://ai.studio/spend"))
+        assertTrue(formatted.contains("OpenRouter Free"))
+        assertTrue(formatted.contains("3 live UK/EU feed & Local Corpus Vault match(es)"))
+    }
 }
+

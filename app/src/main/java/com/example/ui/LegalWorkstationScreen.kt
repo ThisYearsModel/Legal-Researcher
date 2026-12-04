@@ -31,11 +31,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Balance
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.LibraryBooks
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -87,6 +90,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
 import com.example.model.ByokSettings
+import com.example.model.FederatedFeedEntry
 import com.example.model.LegalResearchResult
 import com.example.model.ResearchUiState
 import com.example.model.WorkspaceConfig
@@ -96,12 +100,14 @@ import com.example.ui.components.CommentaryTab
 import com.example.ui.components.DisclaimerBanner
 import com.example.ui.components.HierarchicalAuthoritiesTab
 import com.example.ui.components.LegalSkillsDialog
+import com.example.ui.components.LocalCorpusDialog
 import com.example.ui.components.OscolaTablesTab
 import com.example.ui.components.PipelineProgressCard
 import com.example.ui.components.RecentSearchesBottomSheet
 import com.example.ui.components.StageAFramingCard
 import com.example.ui.components.StructuredAnalysisTab
 import com.example.ui.components.WorkspaceControlsContent
+import com.example.ui.components.openVerifiedUrl
 import com.example.ui.components.stripOscolaMarkdown
 import com.example.ui.theme.CautionCitatorBg
 import com.example.ui.theme.CautionCitatorBorder
@@ -121,6 +127,10 @@ fun LegalWorkstationScreen(
     val queryText by viewModel.queryText.collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val selectedTabIndex by viewModel.selectedTabIndex.collectAsStateWithLifecycle()
+    val localCorpusStats by viewModel.localCorpusStats.collectAsStateWithLifecycle()
+    val localCorpusSearchResults by viewModel.localCorpusSearchResults.collectAsStateWithLifecycle()
+    val corpusBusy by viewModel.corpusBusy.collectAsStateWithLifecycle()
+    val corpusStatusMessage by viewModel.corpusStatusMessage.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -130,6 +140,7 @@ fun LegalWorkstationScreen(
 
     var showSettingsModal by rememberSaveable { mutableStateOf(false) }
     var showSkillsModal by rememberSaveable { mutableStateOf(false) }
+    var showLocalCorpusModal by rememberSaveable { mutableStateOf(false) }
     var showRecentSearchesSheet by rememberSaveable { mutableStateOf(false) }
     var pendingMarkdownExport by remember { mutableStateOf<String?>(null) }
 
@@ -213,6 +224,24 @@ fun LegalWorkstationScreen(
             onInstallAndActivateSkill = viewModel::installAndActivateSkill,
             onDeleteSkill = viewModel::deleteImportedSkill,
             onDismiss = { showSkillsModal = false }
+        )
+    }
+
+    if (showLocalCorpusModal) {
+        LocalCorpusDialog(
+            stats = localCorpusStats,
+            prioritiseLocalCorpus = byokSettings.prioritiseLocalCorpus,
+            isBusy = corpusBusy,
+            statusMessage = corpusStatusMessage,
+            searchResults = localCorpusSearchResults,
+            onTogglePriority = viewModel::setPrioritiseLocalCorpus,
+            onSearchOffline = viewModel::searchLocalCorpusOffline,
+            onImportFileUri = viewModel::importCorpusFromUri,
+            onImportUrl = viewModel::importCorpusFromUrl,
+            onSyncLiveSource = viewModel::syncLiveDatabaseToLocal,
+            onDeleteBucket = viewModel::deleteLocalCorpusBucket,
+            onCopyCitation = { copyToClipboard("case citation", it) },
+            onDismiss = { showLocalCorpusModal = false }
         )
     }
 
@@ -309,6 +338,32 @@ fun LegalWorkstationScreen(
                                 }
                             }
                             IconButton(
+                                onClick = { showLocalCorpusModal = true },
+                                modifier = Modifier.testTag("open_local_corpus_button")
+                            ) {
+                                if (localCorpusStats.totalCount > 0) {
+                                    BadgedBox(
+                                        badge = {
+                                            Badge {
+                                                Text(
+                                                    text = if (localCorpusStats.totalCount > 999) "999+" else localCorpusStats.totalCount.toString()
+                                                )
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.LibraryBooks,
+                                            contentDescription = "Open Local Case-Law & Open Research Corpora Vault"
+                                        )
+                                    }
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.LibraryBooks,
+                                        contentDescription = "Open Local Case-Law & Open Research Corpora Vault"
+                                    )
+                                }
+                            }
+                            IconButton(
                                 onClick = { showSkillsModal = true },
                                 modifier = Modifier.testTag("skills_plugins_button")
                             ) {
@@ -354,11 +409,13 @@ fun LegalWorkstationScreen(
                                 config = config,
                                 byok = byokSettings,
                                 firebaseAvailable = viewModel.isFirebaseAvailable,
+                                localCorpusCount = localCorpusStats.totalCount,
                                 showConfigureAction = showDrawerButton,
                                 onOpenControls = {
                                     coroutineScope.launch { drawerState.open() }
                                 },
-                                onOpenPlaybooks = { showSkillsModal = true }
+                                onOpenPlaybooks = { showSkillsModal = true },
+                                onOpenLocalCorpus = { showLocalCorpusModal = true }
                             )
 
                             QueryInputCard(
@@ -394,14 +451,27 @@ fun LegalWorkstationScreen(
                                 }
 
                                 is ResearchUiState.Error -> {
-                                    state.partialFraming?.let { framing ->
-                                        StageAFramingCard(framing = framing)
-                                    }
                                     ErrorBannerCard(
                                         message = state.message,
                                         onRetry = { viewModel.submitResearch(forceRefresh = true) },
-                                        onOpenSettings = { showSettingsModal = true }
+                                        onOpenSettings = { showSettingsModal = true },
+                                        onOpenLocalCorpus = { showLocalCorpusModal = true },
+                                        onManageSpendCap = {
+                                            openVerifiedUrl(context, "https://ai.studio/spend")
+                                        }
                                     )
+                                    state.partialFraming?.let { framing ->
+                                        StageAFramingCard(framing = framing)
+                                    }
+                                    if (state.zeroTokenFeedHits.isNotEmpty()) {
+                                        ZeroTokenFeedFallbackCard(
+                                            hits = state.zeroTokenFeedHits,
+                                            onCopyCitation = { text ->
+                                                copyToClipboard("authority", text)
+                                            },
+                                            onOpenCorpus = { showLocalCorpusModal = true }
+                                        )
+                                    }
                                 }
 
                                 is ResearchUiState.Success -> {
@@ -500,9 +570,11 @@ private fun ActiveConfigSummaryBar(
     config: WorkspaceConfig,
     byok: ByokSettings,
     firebaseAvailable: Boolean,
+    localCorpusCount: Int,
     showConfigureAction: Boolean,
     onOpenControls: () -> Unit,
-    onOpenPlaybooks: () -> Unit
+    onOpenPlaybooks: () -> Unit,
+    onOpenLocalCorpus: () -> Unit
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -525,6 +597,14 @@ private fun ActiveConfigSummaryBar(
                 StatusPill(
                     label = config.activeLensLabel,
                     onClick = onOpenPlaybooks
+                )
+                StatusPill(
+                    label = if (byok.prioritiseLocalCorpus) {
+                        "Local Corpus Priority ($localCorpusCount)"
+                    } else {
+                        "Local Corpus ($localCorpusCount)"
+                    },
+                    onClick = onOpenLocalCorpus
                 )
                 StatusPill(
                     label = when {
@@ -752,8 +832,9 @@ private fun WelcomeWorkstationCard() {
                 color = MaterialTheme.colorScheme.primary
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            PipelineOverviewRow("Step 0 (Local Vault)", "Searches imported Open Research Corpora & cached rulings offline FIRST (0 tokens) and skips redundant external web grounding when sufficient hits exist.")
             PipelineOverviewRow("Issue Spotter", "Extracts chronological facts, legal doctrines, Limitation Act flags & 4 queries.")
-            PipelineOverviewRow("Sweep 1 (TNA)", "Fetches 2001–present official judgments from Find Case Law Atom feed.")
+            PipelineOverviewRow("Sweep 1 (TNA & Gov.uk)", "Fetches 2001–present official judgments from TNA, GOV.UK Tribunals (ET/Tax/UT), Judiciary.uk & optional EU law.")
             PipelineOverviewRow("Sweep 2 (Legislation)", "Queries legislation.gov.uk for UK Acts, Senedd Acts (asc/anaw) & SIs.")
             PipelineOverviewRow("Sweep 3 (BAILII)", "Grounds pre-2001 common-law landmarks & open-access UK commentary, then ranks stare decisis & OSCOLA.")
         }
@@ -786,12 +867,19 @@ private fun PipelineOverviewRow(label: String, detail: String) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ErrorBannerCard(
     message: String,
     onRetry: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenLocalCorpus: () -> Unit,
+    onManageSpendCap: () -> Unit
 ) {
+    val lower = message.lowercase()
+    val isQuotaOrCap = "spending cap" in lower || "quota" in lower || "limits or failed" in lower || "no ai api key" in lower
+    val showsSpendLink = "spending cap" in lower || "ai.studio/spend" in lower
+
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = CautionCitatorBg,
@@ -800,10 +888,14 @@ private fun ErrorBannerCard(
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = "Research Error",
+                text = if (isQuotaOrCap) {
+                    "AI Synthesis Paused (Quota / Cap Reached)"
+                } else {
+                    "Research Error"
+                },
                 style = MaterialTheme.typography.titleMedium,
                 color = CautionCitatorFg
             )
@@ -812,18 +904,202 @@ private fun ErrorBannerCard(
                 style = MaterialTheme.typography.bodyMedium,
                 color = CautionCitatorFg
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = onRetry,
-                    modifier = Modifier.heightIn(min = 48.dp)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onOpenSettings,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("error_add_free_key_button")
                 ) {
-                    Text("Retry Research")
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Add Free Key / Ollama (⚙)")
+                }
+                if (showsSpendLink) {
+                    OutlinedButton(
+                        onClick = onManageSpendCap,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("error_manage_spend_cap_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Manage Spend Cap")
+                    }
                 }
                 OutlinedButton(
-                    onClick = onOpenSettings,
+                    onClick = onOpenLocalCorpus,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("error_open_corpora_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.LibraryBooks,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Corpora Vault")
+                }
+                OutlinedButton(
+                    onClick = onRetry,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("error_retry_research_button")
+                ) {
+                    Text("Retry")
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ZeroTokenFeedFallbackCard(
+    hits: List<FederatedFeedEntry>,
+    onCopyCitation: (String) -> Unit,
+    onOpenCorpus: () -> Unit
+) {
+    val context = LocalContext.current
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("zero_token_feed_fallback_card"),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        shape = MaterialTheme.shapes.medium
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "0-Token Retrieved Authorities (${hits.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "Retrieved directly from your Local Open Corpora & live UK/EU official feeds with zero AI tokens.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                OutlinedButton(
+                    onClick = onOpenCorpus,
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    Text("AI Settings (⚙)")
+                    Text("Vault")
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            hits.take(12).forEach { entry ->
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    shape = MaterialTheme.shapes.small
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                shape = MaterialTheme.shapes.extraSmall
+                            ) {
+                                Text(
+                                    text = entry.sweepSource,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                            if (entry.publishedOrUpdated.isNotBlank()) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surface,
+                                    shape = MaterialTheme.shapes.extraSmall
+                                ) {
+                                    Text(
+                                        text = entry.publishedOrUpdated,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = entry.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (entry.summary.isNotBlank()) {
+                            Text(
+                                text = entry.summary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (entry.url.startsWith("http", ignoreCase = true)) {
+                                OutlinedButton(
+                                    onClick = { openVerifiedUrl(context, entry.url) },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Open Source")
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val copyText = listOfNotNull(
+                                        entry.title,
+                                        entry.url.takeIf { it.isNotBlank() }
+                                    ).joinToString(" — ")
+                                    onCopyCitation(copyText)
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ContentCopy,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Copy")
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -2,11 +2,13 @@ package com.example.ai
 
 import android.util.Log
 import com.example.data.FederatedAtomSearchClient
+import com.example.data.LocalCaseLawRepository
 import com.example.model.AnalysisSection
 import com.example.model.AuthorityCurrencyStatus
 import com.example.model.ByokSettings
 import com.example.model.CaseAuthority
 import com.example.model.CommentarySource
+import com.example.model.FederatedFeedEntry
 import com.example.model.GroundingSource
 import com.example.model.IssueFraming
 import com.example.model.LegalResearchResult
@@ -129,6 +131,16 @@ class LegalResearchRepository {
         )
     }
 
+    private val fbResearchFlashNoSearch by lazy {
+        createFirebaseStructuredModel(
+            modelName = FIREBASE_FLASH_MODEL,
+            level = ThinkingLevel.MINIMAL,
+            schema = LegalSystemInstructions.researchPackSchema,
+            maxTokens = 8192,
+            enableGoogleSearch = false
+        )
+    }
+
     private val fbResearchFlash by lazy {
         createFirebaseStructuredModel(
             modelName = FIREBASE_FLASH_MODEL,
@@ -136,6 +148,16 @@ class LegalResearchRepository {
             schema = LegalSystemInstructions.researchPackSchema,
             maxTokens = 8192,
             enableGoogleSearch = true
+        )
+    }
+
+    private val fbResearchProNoSearch by lazy {
+        createFirebaseStructuredModel(
+            modelName = FIREBASE_PRO_MODEL,
+            level = ThinkingLevel.LOW,
+            schema = LegalSystemInstructions.researchPackSchema,
+            maxTokens = 8192,
+            enableGoogleSearch = false
         )
     }
 
@@ -149,7 +171,25 @@ class LegalResearchRepository {
         )
     }
 
+    internal fun isSpendCapError(rawMessage: String?): Boolean {
+        val message = rawMessage.orEmpty().lowercase()
+        return "monthly spending cap" in message ||
+            "spending cap" in message ||
+            "ai.studio/spend" in message
+    }
+
+    internal fun isGroundingError(rawMessage: String?): Boolean {
+        val message = rawMessage.orEmpty().lowercase()
+        return "google_search" in message ||
+            "search grounding" in message ||
+            "grounding" in message ||
+            "tool" in message
+    }
+
     private fun isTransientFirebaseFailure(e: Exception): Boolean {
+        if (isSpendCapError(e.message)) {
+            return false
+        }
         if (e is RequestTimeoutException || e is QuotaExceededException) {
             return true
         }
@@ -162,6 +202,21 @@ class LegalResearchRepository {
                 TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
         }
         return false
+    }
+
+    fun collectZeroTokenFeedEntries(
+        bundle: FederatedAtomSearchClient.FederatedSweepBundle
+    ): List<FederatedFeedEntry> {
+        val combined = bundle.localCorpusEntries +
+            bundle.tnaEntries +
+            bundle.govUkTribunalEntries +
+            bundle.judiciaryEntries +
+            bundle.eurLexEntries +
+            bundle.legislationEntries +
+            bundle.bailiiWebGroundingEntries
+        return combined.distinctBy { entry ->
+            entry.url.trim().ifBlank { "${entry.sweepSource}:${entry.title}".lowercase() }
+        }
     }
 
     private data class GroundedInferenceResult(
@@ -268,14 +323,27 @@ class LegalResearchRepository {
     suspend fun runFederatedSweeps1And2(
         framing: IssueFraming,
         config: WorkspaceConfig,
-        byok: ByokSettings
+        byok: ByokSettings,
+        localCorpusRepo: LocalCaseLawRepository? = null
     ): FederatedAtomSearchClient.FederatedSweepBundle =
         atomClient.runSweeps1And2(
             framing = framing,
             config = config,
             corsProxyUrl = byok.corsProxyUrl,
-            tavilyApiKey = byok.tavilyApiKey
+            tavilyApiKey = byok.tavilyApiKey,
+            localCorpusRepo = localCorpusRepo,
+            prioritiseLocalCorpus = byok.prioritiseLocalCorpus
         )
+
+    suspend fun syncLiveDatabaseToLocalCorpus(
+        localCorpusRepo: LocalCaseLawRepository,
+        corsProxyUrl: String,
+        sourceType: String
+    ): Int = atomClient.syncLiveBatchToLocalCorpus(
+        localRepo = localCorpusRepo,
+        corsProxyUrl = corsProxyUrl,
+        sourceType = sourceType
+    )
 
     suspend fun runSingleCallResearch(
         query: String,
@@ -285,6 +353,7 @@ class LegalResearchRepository {
         sweepsBundle: FederatedAtomSearchClient.FederatedSweepBundle,
         firebaseAvailable: Boolean = true
     ): LegalResearchResult {
+        val extraEntries = sweepsBundle.govUkTribunalEntries + sweepsBundle.judiciaryEntries + sweepsBundle.eurLexEntries
         val fullPrompt = LegalSystemInstructions.buildSingleCallResearchPrompt(
             query = query,
             config = config,
@@ -292,7 +361,9 @@ class LegalResearchRepository {
             tnaFeedEntries = sweepsBundle.tnaEntries,
             legislationFeedEntries = sweepsBundle.legislationEntries,
             citedAuthoritiesInTna = sweepsBundle.citedAuthoritiesInTna,
-            bailiiWebGroundingEntries = sweepsBundle.bailiiWebGroundingEntries
+            bailiiWebGroundingEntries = sweepsBundle.bailiiWebGroundingEntries,
+            localCorpusEntries = sweepsBundle.localCorpusEntries,
+            extraTribunalAndJudiciaryEntries = extraEntries
         )
         val compactPrompt = LegalSystemInstructions.buildCompactSingleCallPrompt(
             query = query,
@@ -300,7 +371,9 @@ class LegalResearchRepository {
             tnaFeedEntries = sweepsBundle.tnaEntries,
             legislationFeedEntries = sweepsBundle.legislationEntries,
             citedAuthoritiesInTna = sweepsBundle.citedAuthoritiesInTna,
-            bailiiWebGroundingEntries = sweepsBundle.bailiiWebGroundingEntries
+            bailiiWebGroundingEntries = sweepsBundle.bailiiWebGroundingEntries,
+            localCorpusEntries = sweepsBundle.localCorpusEntries,
+            extraTribunalAndJudiciaryEntries = extraEntries
         )
         return executeResearchPrompt(
             fullPrompt = fullPrompt,
@@ -322,6 +395,7 @@ class LegalResearchRepository {
         sweepsBundle: FederatedAtomSearchClient.FederatedSweepBundle,
         firebaseAvailable: Boolean = true
     ): LegalResearchResult {
+        val extraEntries = sweepsBundle.govUkTribunalEntries + sweepsBundle.judiciaryEntries + sweepsBundle.eurLexEntries
         val fullPrompt = LegalSystemInstructions.buildSweep3AndSynthesisPrompt(
             query = query,
             config = config,
@@ -329,7 +403,9 @@ class LegalResearchRepository {
             tnaFeedEntries = sweepsBundle.tnaEntries,
             legislationFeedEntries = sweepsBundle.legislationEntries,
             citedAuthoritiesInTna = sweepsBundle.citedAuthoritiesInTna,
-            bailiiWebGroundingEntries = sweepsBundle.bailiiWebGroundingEntries
+            bailiiWebGroundingEntries = sweepsBundle.bailiiWebGroundingEntries,
+            localCorpusEntries = sweepsBundle.localCorpusEntries,
+            extraTribunalAndJudiciaryEntries = extraEntries
         )
         val compactPrompt = LegalSystemInstructions.buildCompactSingleCallPrompt(
             query = query,
@@ -337,7 +413,9 @@ class LegalResearchRepository {
             tnaFeedEntries = sweepsBundle.tnaEntries,
             legislationFeedEntries = sweepsBundle.legislationEntries,
             citedAuthoritiesInTna = sweepsBundle.citedAuthoritiesInTna,
-            bailiiWebGroundingEntries = sweepsBundle.bailiiWebGroundingEntries
+            bailiiWebGroundingEntries = sweepsBundle.bailiiWebGroundingEntries,
+            localCorpusEntries = sweepsBundle.localCorpusEntries,
+            extraTribunalAndJudiciaryEntries = extraEntries
         )
         return executeResearchPrompt(
             fullPrompt = fullPrompt,
@@ -382,7 +460,34 @@ class LegalResearchRepository {
     private fun shortenFailoverReason(raw: String?): String {
         val cleaned = raw.orEmpty().replace(Regex("\\s+"), " ").trim()
         if (cleaned.isEmpty()) return "request failed"
-        return if (cleaned.length > 135) cleaned.take(135) + "…" else cleaned
+        return if (cleaned.length > 240) cleaned.take(240) + "…" else cleaned
+    }
+
+    internal fun formatActionableAiFailureMessage(
+        failoverFailures: List<String>,
+        zeroTokenHitCount: Int
+    ): String {
+        if (failoverFailures.isEmpty()) {
+            val hitsTip = if (zeroTokenHitCount > 0) {
+                " ($zeroTokenHitCount offline/official feed authorities retrieved below without using AI tokens.)"
+            } else {
+                ""
+            }
+            return "No AI API key configured. Tap Settings (⚙) to add a free Google AI Studio, OpenRouter Free, Groq, NVIDIA NIM, or Cloudflare Workers AI key, or connect local Ollama.$hitsTip"
+        }
+        val joined = failoverFailures.joinToString("\n• ")
+        val isCap = failoverFailures.any { isSpendCapError(it) }
+        val guidance = buildString {
+            if (isCap) {
+                append("\n\nRecovery options: Manage your Firebase project's spend cap at https://ai.studio/spend, or tap 'Add Free Key / Ollama (⚙)' to route through Google AI Studio BYOK, OpenRouter Free, Groq, NVIDIA NIM, Cloudflare Workers AI, or local Ollama.")
+            } else {
+                append("\n\nTip: Configure an additional free backup key (OpenRouter Free, Groq, NVIDIA NIM, Cloudflare Workers AI, Google AI Studio) or local Ollama in Settings (⚙) for automatic failover.")
+            }
+            if (zeroTokenHitCount > 0) {
+                append(" Meanwhile, $zeroTokenHitCount live UK/EU feed & Local Corpus Vault match(es) retrieved at 0 AI tokens are displayed below.")
+            }
+        }
+        return "All configured AI engines reached limits or failed:\n• $joined$guidance"
     }
 
     private suspend fun executeResearchPrompt(
@@ -400,6 +505,13 @@ class LegalResearchRepository {
         lateinit var inferenceResult: GroundedInferenceResult
         val failoverFailures = mutableListOf<String>()
 
+        val suppressExternalSearchForLocalSavings = sweepsBundle.skippedExternalGroundingForLocalSavings
+        val localSavingsNote = if (suppressExternalSearchForLocalSavings) {
+            "Local Corpora Priority (${sweepsBundle.localCorpusEntries.size} local hits): Skipped Google Search Grounding & Tavily calls to save tokens and search quota."
+        } else {
+            null
+        }
+
         if (failoverChain.isNotEmpty()) {
             val candidates = orderActiveFailoverCandidates(failoverChain)
             for (candidate in candidates) {
@@ -408,8 +520,9 @@ class LegalResearchRepository {
                         runByokWithRouting(
                             apiKey = candidate.apiKey,
                             deepAnalysisPro = config.deepAnalysisPro,
-                            enableSearchGrounding = byok.enableGeminiSearchGrounding,
+                            enableSearchGrounding = byok.enableGeminiSearchGrounding && !suppressExternalSearchForLocalSavings,
                             hasTavilyGrounding = byok.hasFreeWebGrounding || sweepsBundle.bailiiWebGroundingEntries.isNotEmpty(),
+                            localSavingsNote = localSavingsNote,
                             prompt = fullPrompt
                         )
                     } else {
@@ -470,6 +583,9 @@ class LegalResearchRepository {
                 try {
                     val fbAttempt = runFirebaseWithRouting(
                         deepAnalysisPro = config.deepAnalysisPro,
+                        enableSearchGrounding = byok.enableGeminiSearchGrounding && !suppressExternalSearchForLocalSavings,
+                        hasTavilyGrounding = byok.hasFreeWebGrounding || sweepsBundle.bailiiWebGroundingEntries.isNotEmpty(),
+                        localSavingsNote = localSavingsNote,
                         prompt = fullPrompt
                     )
                     val obj = runCatching {
@@ -477,9 +593,11 @@ class LegalResearchRepository {
                     }.getOrNull() ?: throw IllegalStateException("Built-in Gemini returned an invalid JSON payload.")
                     parsedJson = obj
                     inferenceResult = if (failoverFailures.isNotEmpty()) {
+                        val failoverNote = "Auto-failover fell back to Built-in Firebase Gemini after: ${failoverFailures.joinToString("; ")}."
+                        val combinedNote = listOfNotNull(fbAttempt.groundingFallbackNote, failoverNote).joinToString("\n\n")
                         fbAttempt.copy(
                             modelUsed = "${fbAttempt.modelUsed} (Auto-Failover)",
-                            groundingFallbackNote = "Auto-failover fell back to Built-in Firebase Gemini after: ${failoverFailures.joinToString("; ")}."
+                            groundingFallbackNote = combinedNote
                         )
                     } else {
                         fbAttempt
@@ -496,16 +614,12 @@ class LegalResearchRepository {
             }
         }
 
-        val json = parsedJson ?: run {
-            if (failoverFailures.isNotEmpty()) {
-                throw IllegalStateException(
-                    "All configured AI engines reached limits or failed:\n• ${failoverFailures.joinToString("\n• ")}"
-                )
-            }
-            throw IllegalStateException(
-                "No AI API key configured. Tap Settings (⚙) to add API keys in the Multi-Key Failover Vault or configure Ollama."
+        val json = parsedJson ?: throw IllegalStateException(
+            formatActionableAiFailureMessage(
+                failoverFailures = failoverFailures,
+                zeroTokenHitCount = collectZeroTokenFeedEntries(sweepsBundle).size
             )
-        }
+        )
         val framingObj = json.optJSONObject("framing")
         val framing = if (framingObj != null) {
             IssueFraming(
@@ -559,7 +673,15 @@ class LegalResearchRepository {
             .sortedBy { it.lowercase() }
 
         // Merge Feed URLs + Grounding Sources for full transparency
-        val feedGroundingSources = (sweepsBundle.tnaEntries + sweepsBundle.legislationEntries + sweepsBundle.bailiiWebGroundingEntries)
+        val feedGroundingSources = (
+            sweepsBundle.localCorpusEntries +
+                sweepsBundle.tnaEntries +
+                sweepsBundle.govUkTribunalEntries +
+                sweepsBundle.judiciaryEntries +
+                sweepsBundle.eurLexEntries +
+                sweepsBundle.legislationEntries +
+                sweepsBundle.bailiiWebGroundingEntries
+            )
             .filter { it.url.startsWith("http", ignoreCase = true) }
             .map { GroundingSource(title = "${it.sweepSource}: ${it.title}", url = it.url) }
         val mergedSources = (inferenceResult.groundingSources + feedGroundingSources)
@@ -567,10 +689,16 @@ class LegalResearchRepository {
         val mergedQueries = (inferenceResult.webSearchQueries + sweepsBundle.tavilyQueriesExecuted)
             .distinct()
 
+        val localSavingsBanner = if (sweepsBundle.skippedExternalGroundingForLocalSavings) {
+            "Token-Saver Priority: Grounded first from ${sweepsBundle.localCorpusEntries.size} local open research corpus hit(s), avoiding external web-search grounding tokens."
+        } else {
+            null
+        }
         val baseNotes = json.optCleanString("proceduralAndLimitationNotes", "")
         val combinedNotes = listOfNotNull(
             baseNotes.takeIf { it.isNotBlank() },
-            inferenceResult.groundingFallbackNote
+            inferenceResult.groundingFallbackNote,
+            localSavingsBanner?.takeIf { inferenceResult.groundingFallbackNote == null || !inferenceResult.groundingFallbackNote.contains("Local Corpora Priority") }
         ).joinToString("\n\n")
 
         val defaultFramework = if (config.activeSkillName.isNotBlank() || config.playbook != com.example.model.LegalPlaybook.GENERAL_RESEARCH) {
@@ -601,6 +729,7 @@ class LegalResearchRepository {
             modelUsed = inferenceResult.modelUsed,
             tnaFeedHitsCount = sweepsBundle.tnaEntries.size,
             legislationFeedHitsCount = sweepsBundle.legislationEntries.size,
+            localCorpusHitsCount = sweepsBundle.localCorpusEntries.size,
             servedFromCache = false,
             cachedAtMillis = null
         )
@@ -608,73 +737,120 @@ class LegalResearchRepository {
 
     private suspend fun runFirebaseWithRouting(
         deepAnalysisPro: Boolean,
+        enableSearchGrounding: Boolean = true,
+        hasTavilyGrounding: Boolean = false,
+        localSavingsNote: String? = null,
         prompt: String
     ): GroundedInferenceResult {
+        val flashModel = if (enableSearchGrounding) fbResearchFlash else fbResearchFlashNoSearch
+        val proModel = if (enableSearchGrounding) fbResearchPro else fbResearchProNoSearch
+        val flashSuffix = if (enableSearchGrounding) "" else " (1-Call)"
+
+        suspend fun invokeFlashNoSearchFallback(reason: String): GroundedInferenceResult {
+            val note = if (hasTavilyGrounding) {
+                "Note: Built-in Web Search Grounding was skipped ($reason). Authorities were grounded using your Free Tavily BAILII search + live UK/EU feeds & Local Corpora."
+            } else {
+                "Note: Built-in Web Search Grounding was skipped ($reason). Authorities were synthesised using live TNA, GOV.UK Tribunals, Judiciary.uk, legislation.gov.uk & Local Corpora."
+            }
+            return withTimeout(FALLBACK_TIMEOUT_MS) {
+                collectFirebaseStream(
+                    model = fbResearchFlashNoSearch,
+                    modelLabel = "Firebase · $FIREBASE_FLASH_MODEL (1-Call)",
+                    prompt = prompt
+                ).copy(groundingFallbackNote = listOfNotNull(localSavingsNote, note).joinToString("\n\n"))
+            }
+        }
+
         if (!deepAnalysisPro) {
-            // Default fast/free Flash-Lite routing with Hydrogen fallback on transient failures
             return try {
                 withTimeout(PRIMARY_TIMEOUT_MS) {
                     collectFirebaseStream(
-                        model = fbResearchFlash,
-                        modelLabel = "Firebase · $FIREBASE_FLASH_MODEL",
+                        model = flashModel,
+                        modelLabel = "Firebase · $FIREBASE_FLASH_MODEL$flashSuffix",
                         prompt = prompt
-                    )
+                    ).let { res ->
+                        if (localSavingsNote != null) res.copy(groundingFallbackNote = localSavingsNote) else res
+                    }
                 }
             } catch (e: TimeoutCancellationException) {
                 currentCoroutineContext().ensureActive()
-                Log.w(TAG, "Flash-Lite timed out; failing over to $FIREBASE_PRO_MODEL", e)
-                withTimeout(FALLBACK_TIMEOUT_MS) {
-                    collectFirebaseStream(
-                        model = fbResearchPro,
-                        modelLabel = "Firebase · $FIREBASE_PRO_MODEL",
-                        prompt = prompt
-                    )
+                if (enableSearchGrounding) {
+                    Log.w(TAG, "Grounded Flash-Lite timed out; retrying search-free Flash-Lite", e)
+                    invokeFlashNoSearchFallback("Web Search Grounding timed out")
+                } else {
+                    Log.w(TAG, "Flash-Lite timed out; failing over to $FIREBASE_PRO_MODEL", e)
+                    withTimeout(FALLBACK_TIMEOUT_MS) {
+                        collectFirebaseStream(
+                            model = proModel,
+                            modelLabel = "Firebase · $FIREBASE_PRO_MODEL$flashSuffix",
+                            prompt = prompt
+                        ).let { res ->
+                            if (localSavingsNote != null) res.copy(groundingFallbackNote = localSavingsNote) else res
+                        }
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (isSpendCapError(e.message)) {
+                    throw e
+                }
+                if (enableSearchGrounding && isGroundingError(e.message)) {
+                    Log.w(TAG, "Grounded Flash-Lite failed on search tool; retrying search-free Flash-Lite", e)
+                    return invokeFlashNoSearchFallback(formatGroundingSkipReason(null, e.message))
+                }
                 if (!isTransientFirebaseFailure(e)) throw e
                 Log.w(TAG, "Flash-Lite hit transient error; failing over to $FIREBASE_PRO_MODEL", e)
                 withTimeout(FALLBACK_TIMEOUT_MS) {
                     collectFirebaseStream(
-                        model = fbResearchPro,
-                        modelLabel = "Firebase · $FIREBASE_PRO_MODEL",
+                        model = proModel,
+                        modelLabel = "Firebase · $FIREBASE_PRO_MODEL$flashSuffix",
                         prompt = prompt
-                    )
+                    ).let { res ->
+                        if (localSavingsNote != null) res.copy(groundingFallbackNote = localSavingsNote) else res
+                    }
                 }
             }
         }
 
-        // Deep Analysis (Pro) mode: Hydrogen primary -> Flash-Lite fallback
         return try {
             withTimeout(PRO_PRIMARY_TIMEOUT_MS) {
                 collectFirebaseStream(
-                    model = fbResearchPro,
-                    modelLabel = "Firebase · $FIREBASE_PRO_MODEL (Deep)",
+                    model = proModel,
+                    modelLabel = "Firebase · $FIREBASE_PRO_MODEL (Deep$flashSuffix)",
                     prompt = prompt
-                )
+                ).let { res ->
+                    if (localSavingsNote != null) res.copy(groundingFallbackNote = localSavingsNote) else res
+                }
             }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             Log.w(TAG, "Deep model timed out; failing over to $FIREBASE_FLASH_MODEL", e)
             withTimeout(FALLBACK_TIMEOUT_MS) {
                 collectFirebaseStream(
-                    model = fbResearchFlash,
-                    modelLabel = "Firebase · $FIREBASE_FLASH_MODEL",
+                    model = flashModel,
+                    modelLabel = "Firebase · $FIREBASE_FLASH_MODEL$flashSuffix",
                     prompt = prompt
-                )
+                ).let { res ->
+                    if (localSavingsNote != null) res.copy(groundingFallbackNote = localSavingsNote) else res
+                }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (isSpendCapError(e.message)) {
+                throw e
+            }
             if (!isTransientFirebaseFailure(e)) throw e
             Log.w(TAG, "Deep model hit transient error; failing over to $FIREBASE_FLASH_MODEL", e)
             withTimeout(FALLBACK_TIMEOUT_MS) {
                 collectFirebaseStream(
-                    model = fbResearchFlash,
-                    modelLabel = "Firebase · $FIREBASE_FLASH_MODEL",
+                    model = flashModel,
+                    modelLabel = "Firebase · $FIREBASE_FLASH_MODEL$flashSuffix",
                     prompt = prompt
-                )
+                ).let { res ->
+                    if (localSavingsNote != null) res.copy(groundingFallbackNote = localSavingsNote) else res
+                }
             }
         }
     }
@@ -698,6 +874,7 @@ class LegalResearchRepository {
         deepAnalysisPro: Boolean,
         enableSearchGrounding: Boolean = true,
         hasTavilyGrounding: Boolean = false,
+        localSavingsNote: String? = null,
         prompt: String
     ): GroundedInferenceResult {
         val keyFingerprint = apiKey.trim().takeLast(8)
@@ -709,7 +886,7 @@ class LegalResearchRepository {
         suspend fun invokeByok(
             modelName: String,
             enableSearch: Boolean,
-            fallbackNote: String? = null
+            fallbackNote: String? = localSavingsNote
         ): GroundedInferenceResult {
             val res = byokClient.generateStructuredJson(
                 apiKey = apiKey,
@@ -737,7 +914,7 @@ class LegalResearchRepository {
                 } else {
                     "Note: Live Google Search Grounding was skipped ($it). Authorities were synthesised using your available Gemini tokens + live TNA & legislation.gov.uk feeds; verify older pre-2001 citations independently."
                 }
-            }
+            } ?: localSavingsNote
             return withTimeout(FALLBACK_TIMEOUT_MS) {
                 invokeByok(
                     modelName = fallbackModel,
@@ -750,7 +927,7 @@ class LegalResearchRepository {
         suspend fun invokeFlashWithSearchFallback(): GroundedInferenceResult {
             if (!enableSearchGrounding) {
                 return withTimeout(FALLBACK_TIMEOUT_MS) {
-                    invokeByok(modelName = fallbackModel, enableSearch = false)
+                    invokeByok(modelName = fallbackModel, enableSearch = false, fallbackNote = localSavingsNote)
                 }
             }
             if (!allowSearch) {

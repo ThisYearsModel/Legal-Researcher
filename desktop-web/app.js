@@ -14,8 +14,11 @@
   const STORAGE_KEY_VAULT = 'ew_legal_key_vault';
   const STORAGE_KEY_GEMINI_GROUNDING = 'ew_legal_gemini_grounding';
   const STORAGE_KEY_TAVILY = 'ew_legal_tavily_key';
+  const STORAGE_KEY_PRIORITISE_LOCAL = 'ew_legal_prioritise_local_corpus';
   const DB_NAME = 'ew_legal_research_db';
   const DB_STORE = 'research_packs';
+  const DB_CORPUS_STORE = 'local_case_law_corpus';
+  const LEXLMS_UK_COURTS_URL = 'https://huggingface.co/datasets/lexlms/lex_files/resolve/main/uk_courts_cases.zip';
   const FLASH_MODEL = 'gemini-3.5-flash-lite';
   const PRO_MODEL = 'gemini-4-hydrogen';
   let sessionGroundingBlocked = false;
@@ -86,8 +89,9 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
 - Within every Stare Decisis tier (Tier 1 -> Tier 5), order authorities newest-first. Keep each case card concise (1–3 crisp sentences per field) so 6–12 total authorities fit cleanly.
 
 5. ANTI-HALLUCINATION & SOURCE PRIORITY:
-- Only cite cases, statutes, paragraph numbers, and URLs relevant to the scenario and verified by Google Search Grounding, supplied TNA / legislation.gov.uk Atom feeds, or established English & Welsh authority. Never invent citations, volume numbers, page numbers, or URLs.
-- Prioritise caselaw.nationalarchives.gov.uk (newest 2001–present rulings) and legislation.gov.uk first, then bailii.org for older cited precedents and commentary.`;
+- Prioritise locally indexed Open Research Corpora & cached offline rulings supplied in STEP 0 first to minimise redundant external web lookups.
+- Only cite cases, statutes, paragraph numbers, and URLs relevant to the scenario and verified by supplied STEP 0 local corpora, TNA / GOV.UK Tribunals / Judiciary.uk / legislation.gov.uk feeds, Google Search Grounding, or established English & Welsh authority. Never invent citations, volume numbers, page numbers, or URLs.
+- Prioritise caselaw.nationalarchives.gov.uk (newest 2001–present rulings), GOV.UK Tribunals, Courts & Tribunals Judiciary, and legislation.gov.uk first, then bailii.org for older cited precedents and commentary.`;
 
   const SAMPLE_SCENARIOS = [
     "A collector wrote to a local shop offering £500 for a vintage watch and added 'If I hear nothing by Friday, I will assume the watch is mine.' The shop never replied and sold it elsewhere. Separately, a publisher posted an unsolicited £80 legal textbook to the collector with an invoice demanding payment unless returned within 14 days. What are the collector's rights and liabilities?",
@@ -260,20 +264,431 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     );
   }
 
-  // ---- IndexedDB Local Cache ----
+  // ---- IndexedDB Local Cache & Open Research Corpora Vault ----
   function openCacheDb() {
     return new Promise((resolve, reject) => {
-      const req = indexedDB.open(DB_NAME, 1);
+      const req = indexedDB.open(DB_NAME, 2);
       req.onupgradeneeded = (ev) => {
         const db = ev.target.result;
         if (!db.objectStoreNames.contains(DB_STORE)) {
           const store = db.createObjectStore(DB_STORE, { keyPath: 'cacheKey' });
           store.createIndex('createdAt', 'createdAt', { unique: false });
         }
+        if (!db.objectStoreNames.contains(DB_CORPUS_STORE)) {
+          const cStore = db.createObjectStore(DB_CORPUS_STORE, { keyPath: 'docKey' });
+          cStore.createIndex('corpusName', 'corpusName', { unique: false });
+          cStore.createIndex('isUserCorpus', 'isUserCorpus', { unique: false });
+        }
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
     });
+  }
+
+  function isPrioritiseLocalCorpusEnabled() {
+    const raw = localStorage.getItem(STORAGE_KEY_PRIORITISE_LOCAL);
+    return raw === null ? true : raw === 'true';
+  }
+
+  function extractYearIntFromText(text) {
+    const matches = String(text || '').match(/\b(1[6-9]\d{2}|20[0-2]\d)\b/g);
+    if (!matches || !matches.length) return 0;
+    return Math.max(...matches.map((m) => parseInt(m, 10) || 0));
+  }
+
+  async function computeShortHash(input) {
+    try {
+      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(input || '')));
+      return Array.from(new Uint8Array(buf)).slice(0, 12).map((b) => b.toString(16).padStart(2, '0')).join('');
+    } catch {
+      let h = 2166136261;
+      const s = String(input || '');
+      for (let i = 0; i < s.length; i++) {
+        h ^= s.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+      }
+      return (h >>> 0).toString(16);
+    }
+  }
+
+  async function upsertLocalCorpusRecords(records, isUserCorpus) {
+    if (!Array.isArray(records) || !records.length) return 0;
+    try {
+      const db = await openCacheDb();
+      const prepared = [];
+      for (const rec of records) {
+        const cleanTitle = String(rec.title || '').trim().slice(0, 260);
+        const cleanExcerpt = String(rec.fullTextExcerpt || '').trim().slice(0, 8000);
+        const cleanSummary = String(rec.summary || '').trim().slice(0, 480);
+        if (!cleanTitle && !cleanExcerpt) continue;
+        const resolvedTitle = cleanTitle || (cleanExcerpt.split(/\r?\n/).find((l) => l.trim()) || 'Untitled Case').slice(0, 120);
+        const corpusName = String(rec.corpusName || 'Open Research Corpus').trim().slice(0, 100);
+        const citation = String(rec.citation || '').trim().slice(0, 240);
+        const url = String(rec.url || '').trim().slice(0, 400);
+        const docKey = rec.docKey || await computeShortHash(`${corpusName}|${url}|${resolvedTitle}|${citation}`);
+        const decisionYear = Number(rec.decisionYear) > 0
+          ? Number(rec.decisionYear)
+          : extractYearIntFromText(`${resolvedTitle} ${citation} ${rec.publishedDate || ''}`);
+        prepared.push({
+          docKey,
+          corpusName,
+          title: resolvedTitle,
+          citation,
+          court: String(rec.court || '').trim().slice(0, 120),
+          decisionYear,
+          publishedDate: String(rec.publishedDate || '').trim().slice(0, 32),
+          url,
+          summary: cleanSummary || cleanExcerpt.slice(0, 320),
+          fullTextExcerpt: cleanExcerpt || resolvedTitle,
+          citedCases: String(rec.citedCases || '').trim().slice(0, 500),
+          isUserCorpus: Boolean(isUserCorpus),
+          addedAtMillis: Date.now()
+        });
+      }
+      if (!prepared.length) return 0;
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(DB_CORPUS_STORE, 'readwrite');
+        const store = tx.objectStore(DB_CORPUS_STORE);
+        prepared.forEach((item) => store.put(item));
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      return prepared.length;
+    } catch {
+      return 0;
+    }
+  }
+
+  async function getLocalCorpusStats() {
+    try {
+      const db = await openCacheDb();
+      const rows = await new Promise((resolve) => {
+        const tx = db.transaction(DB_CORPUS_STORE, 'readonly');
+        const req = tx.objectStore(DB_CORPUS_STORE).getAll();
+        req.onsuccess = () => resolve(req.result || []);
+        req.onerror = () => resolve([]);
+      });
+      const map = new Map();
+      let userCorpusCount = 0;
+      let autoCachedCount = 0;
+      rows.forEach((r) => {
+        if (r.isUserCorpus) userCorpusCount++;
+        else autoCachedCount++;
+        const prev = map.get(r.corpusName) || { corpusName: r.corpusName, count: 0, isUserCorpus: false };
+        prev.count += 1;
+        prev.isUserCorpus = prev.isUserCorpus || Boolean(r.isUserCorpus);
+        map.set(r.corpusName, prev);
+      });
+      const buckets = Array.from(map.values()).sort((a, b) =>
+        (Number(b.isUserCorpus) - Number(a.isUserCorpus)) || (b.count - a.count) || a.corpusName.localeCompare(b.corpusName)
+      );
+      return { totalCount: rows.length, userCorpusCount, autoCachedCount, buckets };
+    } catch {
+      return { totalCount: 0, userCorpusCount: 0, autoCachedCount: 0, buckets: [] };
+    }
+  }
+
+  function extractFocusedSnippet(text, queryTokens) {
+    const clean = String(text || '').replace(/\s+/g, ' ').trim();
+    if (clean.length <= 380) return clean;
+    const lower = clean.toLowerCase();
+    let bestIdx = -1;
+    for (const tok of queryTokens) {
+      const idx = lower.indexOf(tok.toLowerCase());
+      if (idx >= 0 && (bestIdx === -1 || idx < bestIdx)) bestIdx = idx;
+    }
+    const start = bestIdx > 80 ? bestIdx - 80 : 0;
+    const end = Math.min(clean.length, start + 380);
+    return `${start > 0 ? '…' : ''}${clean.slice(start, end)}${end < clean.length ? '…' : ''}`;
+  }
+
+  async function searchLocalCorpus(queries, maxResults = 6) {
+    const stop = new Set(['what', 'when', 'where', 'which', 'would', 'could', 'should', 'under', 'about', 'there', 'their', 'these', 'those', 'england', 'wales', 'claim', 'court']);
+    const tokens = Array.from(new Set(
+      (queries || [])
+        .join(' ')
+        .replace(/[^A-Za-z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .map((t) => t.trim().toLowerCase())
+        .filter((t) => t.length >= 3 && !stop.has(t))
+    )).slice(0, 12);
+    if (!tokens.length) return [];
+
+    try {
+      const db = await openCacheDb();
+      const rows = await new Promise((resolve) => {
+        const tx = db.transaction(DB_CORPUS_STORE, 'readonly');
+        const req = tx.objectStore(DB_CORPUS_STORE).getAll();
+        req.onsuccess = () => resolve(req.result || []);
+        req.onerror = () => resolve([]);
+      });
+      if (!rows.length) return [];
+
+      const scored = [];
+      for (const r of rows) {
+        const haystack = `${r.title} ${r.citation} ${r.court} ${r.summary} ${r.fullTextExcerpt}`.toLowerCase();
+        let hits = 0;
+        let titleHits = 0;
+        const titleLower = `${r.title} ${r.citation}`.toLowerCase();
+        for (const tok of tokens) {
+          if (haystack.includes(tok)) hits += 1;
+          if (titleLower.includes(tok)) titleHits += 2;
+        }
+        if (hits === 0) continue;
+        const score = hits * 3 + titleHits + (r.isUserCorpus ? 4 : 0) + (r.decisionYear >= 2015 ? 2 : 0);
+        const snippet = r.summary && r.summary.length >= 80
+          ? extractFocusedSnippet(r.summary, tokens)
+          : extractFocusedSnippet(r.fullTextExcerpt, tokens);
+        const metaParts = [
+          r.citation,
+          r.court || 'Local Case-Law Corpus',
+          r.citedCases ? `Cites: ${r.citedCases.slice(0, 120)}` : ''
+        ].filter(Boolean);
+        scored.push({
+          score,
+          decisionYear: r.decisionYear || 0,
+          entry: {
+            sweepSource: `Local Corpus (${r.corpusName})`,
+            title: r.citation && !r.title.includes(r.citation) ? `${r.title} ${r.citation}` : r.title,
+            url: r.url || `local://corpus/${encodeURIComponent(r.docKey)}`,
+            courtOrType: metaParts.join(' · '),
+            published: r.publishedDate || (r.decisionYear > 0 ? String(r.decisionYear) : ''),
+            summary: snippet
+          }
+        });
+      }
+
+      scored.sort((a, b) => (b.score - a.score) || (b.decisionYear - a.decisionYear));
+      return scored.slice(0, maxResults).map((s) => s.entry);
+    } catch {
+      return [];
+    }
+  }
+
+  async function clearLocalCorpusBucket(corpusName = null) {
+    try {
+      const db = await openCacheDb();
+      await new Promise((resolve) => {
+        const tx = db.transaction(DB_CORPUS_STORE, 'readwrite');
+        const store = tx.objectStore(DB_CORPUS_STORE);
+        if (!corpusName) {
+          store.clear();
+        } else {
+          const idx = store.index('corpusName');
+          const req = idx.openCursor(IDBKeyRange.only(corpusName));
+          req.onsuccess = (ev) => {
+            const cursor = ev.target.result;
+            if (cursor) {
+              cursor.delete();
+              cursor.continue();
+            }
+          };
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      });
+    } catch {
+      // Ignore storage deletion failure
+    }
+  }
+
+  async function parseZipEntries(arrayBuffer) {
+    const bytes = new Uint8Array(arrayBuffer);
+    const view = new DataView(arrayBuffer);
+    const minOff = Math.max(0, bytes.length - 65557);
+    let eocdOff = -1;
+    for (let i = bytes.length - 22; i >= minOff; i--) {
+      if (bytes[i] === 0x50 && bytes[i + 1] === 0x4b && bytes[i + 2] === 0x05 && bytes[i + 3] === 0x06) {
+        eocdOff = i;
+        break;
+      }
+    }
+    if (eocdOff < 0) throw new Error('Invalid ZIP archive (End of Central Directory not found).');
+    const totalEntries = view.getUint16(eocdOff + 10, true);
+    let cdOff = view.getUint32(eocdOff + 16, true);
+    const decoder = new TextDecoder('utf-8', { fatal: false });
+    const out = [];
+
+    for (let n = 0; n < totalEntries && cdOff + 46 <= bytes.length; n++) {
+      if (view.getUint32(cdOff, true) !== 0x02014b50) break;
+      const method = view.getUint16(cdOff + 10, true);
+      const compSize = view.getUint32(cdOff + 20, true);
+      const nameLen = view.getUint16(cdOff + 28, true);
+      const extraLen = view.getUint16(cdOff + 30, true);
+      const commentLen = view.getUint16(cdOff + 32, true);
+      const localOff = view.getUint32(cdOff + 42, true);
+      const entryName = decoder.decode(bytes.subarray(cdOff + 46, cdOff + 46 + nameLen));
+      cdOff += 46 + nameLen + extraLen + commentLen;
+
+      if (entryName.endsWith('/') || !/\.(jsonl|ndjson|json|xml|txt)$/i.test(entryName)) continue;
+      if (localOff + 30 > bytes.length || view.getUint32(localOff, true) !== 0x04034b50) continue;
+      const lNameLen = view.getUint16(localOff + 26, true);
+      const lExtraLen = view.getUint16(localOff + 28, true);
+      const dataStart = localOff + 30 + lNameLen + lExtraLen;
+      const slice = bytes.subarray(dataStart, Math.min(bytes.length, dataStart + compSize));
+
+      let text = '';
+      if (method === 0) {
+        text = decoder.decode(slice);
+      } else if (method === 8) {
+        if (typeof DecompressionStream === 'undefined') {
+          throw new Error('This browser lacks DecompressionStream for compressed ZIP entries. Pick an unzipped .jsonl/.json/.xml file.');
+        }
+        const decompressed = await new Response(new Blob([slice]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer();
+        text = decoder.decode(decompressed);
+      } else {
+        continue;
+      }
+      out.push({ name: entryName, text });
+    }
+    return out;
+  }
+
+  function mapJsonObjToCorpusRecord(obj, corpusName, defaultCourt) {
+    if (!obj || typeof obj !== 'object') return null;
+    const pick = (...keys) => {
+      for (const k of keys) {
+        const v = obj[k];
+        if (v !== undefined && v !== null && String(v).trim() !== '' && String(v) !== 'null') {
+          return String(v).trim();
+        }
+      }
+      return '';
+    };
+    const rawBody = pick('text', 'judgment', 'body', 'full_text', 'content', 'facts', 'summary', 'outcome');
+    const cleanBody = rawBody.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    const rawTitle = pick('title', 'case_name', 'caseName', 'name', 'header', 'case_id', 'id');
+    const citation = pick('citation', 'neutral_citation', 'oscolaCitation', 'ref');
+    const court = pick('court', 'court_name', 'tribunal', 'jurisdiction', 'source') || defaultCourt;
+    const pubDate = pick('date', 'decision_date', 'published_date', 'published');
+    const url = pick('url', 'uri', 'link');
+    const yearVal = parseInt(pick('year', 'decision_year', 'decisionYear'), 10) || extractYearIntFromText(`${rawTitle} ${citation} ${pubDate}`);
+    const citedArr = Array.isArray(obj.cases) ? obj.cases.join('; ') : pick('cited_cases', 'citedCases', 'cases');
+    const resolvedTitle = rawTitle || (cleanBody.split(/[.!?\n]/)[0] || '').trim().slice(0, 140);
+    if (!resolvedTitle && !cleanBody) return null;
+    return {
+      corpusName,
+      title: resolvedTitle.slice(0, 260),
+      citation,
+      court,
+      decisionYear: yearVal,
+      publishedDate: pubDate,
+      url,
+      summary: cleanBody.slice(0, 420),
+      fullTextExcerpt: cleanBody.slice(0, 8000) || resolvedTitle,
+      citedCases: citedArr,
+      isUserCorpus: true
+    };
+  }
+
+  function parseCorpusRecordsFromText(text, fileName, corpusName, maxRemaining = 1500) {
+    const records = [];
+    const lowerName = String(fileName || '').toLowerCase();
+    const trimmed = String(text || '').trim();
+    if (!trimmed) return records;
+
+    if (lowerName.endsWith('.xml') || trimmed.startsWith('<?xml') || trimmed.includes('<akomaNtoso')) {
+      const titleMatch = trimmed.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i) || trimmed.match(/<FRBRname\b[^>]*value=["']([^"']+)["']/i);
+      const dateMatch = trimmed.match(/<FRBRdate\b[^>]*date=["']([^"']+)["']/i);
+      const courtMatch = trimmed.match(/<uk:court\b[^>]*>([\s\S]*?)<\/uk:court>/i);
+      const plain = trimmed.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+      const title = (titleMatch?.[1] || fileName.split('/').pop() || 'LegalDocML Judgment').replace(/<[^>]+>/g, '').trim();
+      const cited = extractCitedCasesFromTnaXml(trimmed, title).join('; ');
+      records.push({
+        corpusName,
+        title,
+        citation: '',
+        court: courtMatch?.[1]?.trim() || 'UK Judgment (LegalDocML XML)',
+        decisionYear: extractYearIntFromText(`${title} ${dateMatch?.[1] || ''}`),
+        publishedDate: (dateMatch?.[1] || '').slice(0, 10),
+        url: '',
+        summary: plain.slice(0, 420),
+        fullTextExcerpt: plain.slice(0, 8000),
+        citedCases: cited,
+        isUserCorpus: true
+      });
+      return records;
+    }
+
+    if ((lowerName.endsWith('.json') && (trimmed.startsWith('{') || trimmed.startsWith('['))) || trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        const arr = Array.isArray(parsed)
+          ? parsed
+          : (parsed.cases || parsed.data || parsed.records || parsed.items || parsed.results || [parsed]);
+        for (const item of arr) {
+          if (records.length >= maxRemaining) break;
+          const mapped = mapJsonObjToCorpusRecord(item, corpusName, 'UK Open Research Corpus');
+          if (mapped) records.push(mapped);
+        }
+        if (records.length) return records;
+      } catch {
+        // Fall through to JSONL line-by-line parsing
+      }
+    }
+
+    if (lowerName.endsWith('.jsonl') || lowerName.endsWith('.ndjson') || trimmed.includes('\n{')) {
+      const lines = trimmed.split(/\r?\n/);
+      for (const line of lines) {
+        if (records.length >= maxRemaining) break;
+        const s = line.trim();
+        if (!s || !s.startsWith('{')) continue;
+        try {
+          const obj = JSON.parse(s);
+          const mapped = mapJsonObjToCorpusRecord(obj, corpusName, 'UK Open Research Corpus');
+          if (mapped) records.push(mapped);
+        } catch {
+          // Skip malformed JSONL line
+        }
+      }
+      if (records.length) return records;
+    }
+
+    // Plain-text judgment fallback
+    const lines = trimmed.split(/\r?\n/).filter((l) => l.trim());
+    const heading = (lines[0] || fileName.split('/').pop() || 'Local Case Document').trim().slice(0, 180);
+    const plain = trimmed.replace(/\s+/g, ' ').trim();
+    records.push({
+      corpusName,
+      title: heading,
+      citation: '',
+      court: 'Local Case Text',
+      decisionYear: extractYearIntFromText(heading),
+      publishedDate: '',
+      url: '',
+      summary: plain.slice(0, 420),
+      fullTextExcerpt: plain.slice(0, 8000),
+      citedCases: '',
+      isUserCorpus: true
+    });
+    return records;
+  }
+
+  async function importCorpusFromArrayBuffer(buffer, fileName, corpusName) {
+    const cleanName = String(corpusName || 'UK Open Research Corpus').trim() || 'UK Open Research Corpus';
+    const allRecords = [];
+    const maxBatch = 1500;
+    let truncated = false;
+
+    if (String(fileName || '').toLowerCase().endsWith('.zip')) {
+      const entries = await parseZipEntries(buffer);
+      for (const ent of entries) {
+        if (allRecords.length >= maxBatch) {
+          truncated = true;
+          break;
+        }
+        const recs = parseCorpusRecordsFromText(ent.text, ent.name, cleanName, maxBatch - allRecords.length);
+        allRecords.push(...recs);
+      }
+    } else {
+      const text = new TextDecoder('utf-8', { fatal: false }).decode(buffer);
+      const recs = parseCorpusRecordsFromText(text, fileName, cleanName, maxBatch);
+      if (recs.length >= maxBatch) truncated = true;
+      allRecords.push(...recs);
+    }
+
+    const inserted = await upsertLocalCorpusRecords(allRecords, true);
+    return { importedCount: inserted, corpusName: cleanName, truncated };
   }
 
   async function buildCacheKey(query, config) {
@@ -847,10 +1262,206 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     return { bailiiWebEntries, tavilyQueries };
   }
 
+  function parseGovUkSearchJson(data, courtLabel) {
+    const arr = Array.isArray(data?.results) ? data.results : [];
+    return arr
+      .map((item) => {
+        const title = String(item?.title || '').trim();
+        if (!title) return null;
+        const rawLink = String(item?.link || '').trim();
+        const url = /^https?:\/\//i.test(rawLink) ? rawLink : (rawLink.startsWith('/') ? `https://www.gov.uk${rawLink}` : '');
+        const desc = String(item?.description || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 320);
+        const ts = String(item?.public_timestamp || '').slice(0, 10);
+        return {
+          sweepSource: 'GOV.UK Official Tribunals API',
+          title,
+          url,
+          courtOrType: courtLabel,
+          published: ts,
+          summary: desc
+        };
+      })
+      .filter(Boolean);
+  }
+
+  async function fetchGovUkTribunalDecisions(query, proxy, signal, countPerType = 3) {
+    const cleaned = String(query || '').trim().slice(0, 80);
+    const docTypes = [
+      ['employment_tribunal_decision', 'Employment Tribunal (GOV.UK)'],
+      ['tax_tribunal_decision', 'Tax & Chancery Tribunal (GOV.UK)'],
+      ['utaac_decision', 'Upper Tribunal (Administrative Appeals)']
+    ];
+    try {
+      const lists = await Promise.all(
+        docTypes.map(async ([docType, label]) => {
+          const base = `https://www.gov.uk/api/search.json?filter_content_store_document_type=${docType}&count=${countPerType}`;
+          const target = cleaned
+            ? `${base}&q=${encodeURIComponent(cleaned)}`
+            : `${base}&order=-public_timestamp`;
+          const res = await fetch(applyProxy(target, proxy), { signal, headers: { Accept: 'application/json' } }).catch(() => null);
+          if (!res || !res.ok) return [];
+          const json = await res.json().catch(() => null);
+          return json ? parseGovUkSearchJson(json, label) : [];
+        })
+      );
+      const seen = new Set();
+      return lists.flat().filter((item) => {
+        const k = item.url || item.title.toLowerCase();
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      }).slice(0, cleaned ? 6 : 45);
+    } catch {
+      return [];
+    }
+  }
+
+  function parseJudiciaryWpJson(arr) {
+    if (!Array.isArray(arr)) return [];
+    return arr
+      .map((obj) => {
+        const rawTitle = String(obj?.title?.rendered || '');
+        const title = rawTitle.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+        const link = String(obj?.link || '').trim();
+        if (!title || !link) return null;
+        const date = String(obj?.date || '').slice(0, 10);
+        const rawExcerpt = String(obj?.excerpt?.rendered || '');
+        const summary = rawExcerpt.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 320);
+        return {
+          sweepSource: 'Courts & Tribunals Judiciary',
+          title,
+          url: link,
+          courtOrType: 'Judiciary.uk Judgment / Practice Note',
+          published: date,
+          summary
+        };
+      })
+      .filter(Boolean);
+  }
+
+  async function fetchJudiciaryUkDecisions(query, proxy, signal, perPage = 4) {
+    const cleaned = String(query || '').trim().slice(0, 70);
+    const target = cleaned
+      ? `https://www.judiciary.uk/wp-json/wp/v2/posts?search=${encodeURIComponent(cleaned)}&per_page=${perPage}`
+      : `https://www.judiciary.uk/wp-json/wp/v2/posts?per_page=${perPage}`;
+    try {
+      const res = await fetch(applyProxy(target, proxy), { signal, headers: { Accept: 'application/json' } }).catch(() => null);
+      if (!res || !res.ok) return [];
+      const arr = await res.json().catch(() => []);
+      return parseJudiciaryWpJson(arr);
+    } catch {
+      return [];
+    }
+  }
+
+  async function fetchEurLexRetainedEuIfRelevant(framing, scope, proxy, signal) {
+    if (scope !== 'INCLUDE_PERSUASIVE') return [];
+    const combined = [...(framing.statutorySearchQueries || []), ...(framing.commonLawSearchQueries || []), ...(framing.legalDoctrinesAndIssues || [])]
+      .join(' ')
+      .toLowerCase();
+    const euTerms = ['gdpr', 'regulation', 'directive', 'cjeu', 'ecj', 'retained', 'assimilated', 'rome', 'brussels', 'data protection', 'european'];
+    if (!euTerms.some((t) => combined.includes(t))) return [];
+    const kw = (String(framing.statutorySearchQueries?.[0] || '').replace(/[^A-Za-z0-9\s]/g, ' ').split(/\s+/).find((w) => w.length >= 4) || '').toLowerCase();
+    if (!kw) return [];
+
+    const sparql = `PREFIX cdm: <http://publications.europa.eu/ontology/cdm#>\nSELECT ?work ?title ?date WHERE {\n  ?work cdm:work_date_document ?date .\n  ?exp cdm:expression_belongs_to_work ?work .\n  ?exp cdm:expression_uses_language <http://publications.europa.eu/resource/authority/language/ENG> .\n  ?exp cdm:expression_title ?title .\n  FILTER(CONTAINS(LCASE(STR(?title)), "${kw}"))\n}\nORDER BY DESC(?date)\nLIMIT 4`;
+    try {
+      const url = `https://publications.europa.eu/webapi/rdf/sparql?query=${encodeURIComponent(sparql)}&format=application%2Fsparql-results%2Bjson`;
+      const res = await fetch(applyProxy(url, proxy), { signal, headers: { Accept: 'application/sparql-results+json, application/json' } }).catch(() => null);
+      if (!res || !res.ok) return [];
+      const data = await res.json().catch(() => null);
+      const bindings = Array.isArray(data?.results?.bindings) ? data.results.bindings : [];
+      return bindings
+        .map((b) => {
+          const workUri = String(b?.work?.value || '').trim();
+          const title = String(b?.title?.value || '').trim().slice(0, 220);
+          const date = String(b?.date?.value || '').slice(0, 10);
+          if (!title || !workUri) return null;
+          return {
+            sweepSource: 'EUR-Lex SPARQL (Tier 5 Persuasive / Retained EU)',
+            title,
+            url: workUri,
+            courtOrType: 'EU / CJEU (Persuasive / REULA 2023)',
+            published: date,
+            summary: 'Retained / pre-2021 EU source (assess under Retained EU Law (Revocation and Reform) Act 2023).'
+          };
+        })
+        .filter(Boolean);
+    } catch {
+      return [];
+    }
+  }
+
+  async function syncLiveDatabaseToLocal(sourceType) {
+    const proxy = getCorsProxy();
+    const records = [];
+    if (sourceType === 'tna') {
+      const entries = await fetchFeedSafe('https://caselaw.nationalarchives.gov.uk/atom.xml', proxy, 'TNA Find Case Law (2001–Present)', 'Judgment', 25, undefined);
+      entries.forEach((e) => {
+        records.push({
+          corpusName: 'TNA Latest Judgments (Offline Mirror)',
+          title: e.title,
+          citation: '',
+          court: e.courtOrType,
+          publishedDate: e.published,
+          url: e.url,
+          summary: e.summary,
+          fullTextExcerpt: `${e.title}. ${e.summary}`,
+          isUserCorpus: true
+        });
+      });
+    } else if (sourceType === 'govuk') {
+      const entries = await fetchGovUkTribunalDecisions('', proxy, undefined, 15);
+      entries.forEach((e) => {
+        records.push({
+          corpusName: 'GOV.UK Tribunals Decisions',
+          title: e.title,
+          citation: '',
+          court: e.courtOrType,
+          publishedDate: e.published,
+          url: e.url,
+          summary: e.summary,
+          fullTextExcerpt: `${e.title}. ${e.summary}`,
+          isUserCorpus: true
+        });
+      });
+    } else if (sourceType === 'judiciary') {
+      const entries = await fetchJudiciaryUkDecisions('', proxy, undefined, 20);
+      entries.forEach((e) => {
+        records.push({
+          corpusName: 'Courts & Tribunals Judiciary (UK)',
+          title: e.title,
+          citation: '',
+          court: e.courtOrType,
+          publishedDate: e.published,
+          url: e.url,
+          summary: e.summary,
+          fullTextExcerpt: `${e.title}. ${e.summary}`,
+          isUserCorpus: true
+        });
+      });
+    }
+    if (!records.length) return 0;
+    return upsertLocalCorpusRecords(records, true);
+  }
+
   async function runSweeps1And2(framing, config, signal) {
     const proxy = getCorsProxy();
     const tavilyKey = getTavilyKey();
-    const queries = [...(framing.statutorySearchQueries || []), ...(framing.commonLawSearchQueries || [])].slice(0, 4);
+    const prioritiseLocal = isPrioritiseLocalCorpusEnabled();
+    const allQueries = [...(framing.statutorySearchQueries || []), ...(framing.commonLawSearchQueries || [])];
+
+    // Step 0: Search Local Open Research Corpora & Cached Judgments FIRST (0 API tokens)
+    const localCorpusEntries = (config.bailiiAndTna && allQueries.length)
+      ? await searchLocalCorpus(allQueries, 6)
+      : [];
+    const hasStrongLocalCoverage = prioritiseLocal && localCorpusEntries.length >= 3;
+    const hasFullLocalCoverage = prioritiseLocal && localCorpusEntries.length >= 5;
+
+    const tnaQueryLimit = hasFullLocalCoverage ? 1 : hasStrongLocalCoverage ? 2 : 4;
+    const queries = allQueries.slice(0, tnaQueryLimit);
+    const primaryQuery = allQueries[0] || '';
+
     const tnaPromise = config.bailiiAndTna
       ? Promise.all(
           queries.map((q) =>
@@ -872,12 +1483,24 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
             return true;
           })
             .sort((a, b) => String(b.published || '').localeCompare(String(a.published || '')))
-            .slice(0, 10);
+            .slice(0, hasStrongLocalCoverage ? 5 : 10);
         })
       : Promise.resolve([]);
 
+    const govUkPromise = (config.bailiiAndTna && !hasFullLocalCoverage && primaryQuery)
+      ? fetchGovUkTribunalDecisions(primaryQuery, proxy, signal, 3)
+      : Promise.resolve([]);
+
+    const judiciaryPromise = (config.bailiiAndTna && !hasFullLocalCoverage && primaryQuery)
+      ? fetchJudiciaryUkDecisions(primaryQuery, proxy, signal, 4)
+      : Promise.resolve([]);
+
+    const eurLexPromise = (config.bailiiAndTna && !hasFullLocalCoverage)
+      ? fetchEurLexRetainedEuIfRelevant(framing, config.jurisdictionScope, proxy, signal)
+      : Promise.resolve([]);
+
     const keywords = (framing.statuteTitleKeywords && framing.statuteTitleKeywords.length)
-      ? framing.statuteTitleKeywords.slice(0, 3)
+      ? framing.statuteTitleKeywords.slice(0, hasStrongLocalCoverage ? 2 : 3)
       : (framing.legalDoctrinesAndIssues || []).slice(0, 2);
 
     const legPromise = config.legislationGovUk
@@ -904,16 +1527,75 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         })
       : Promise.resolve([]);
 
-    const [tnaEntries, legislationEntries] = await Promise.all([tnaPromise, legPromise]);
-    const citedInTna = (config.bailiiAndTna && tnaEntries.length)
+    const [tnaEntries, govUkTribunalEntries, judiciaryEntries, eurLexEntries, legislationEntries] = await Promise.all([
+      tnaPromise,
+      govUkPromise,
+      judiciaryPromise,
+      eurLexPromise,
+      legPromise
+    ]);
+
+    const citedInTna = (config.bailiiAndTna && tnaEntries.length && !hasFullLocalCoverage)
       ? Array.from(new Set(
           (await Promise.all(tnaEntries.slice(0, 2).map((entry) => fetchCitedCasesFromTnaJudgment(entry, proxy, signal)))).flat()
         )).slice(0, 10)
       : [];
-    const { bailiiWebEntries, tavilyQueries } = tavilyKey
+
+    // Auto-cache newly retrieved TNA, GOV.UK & Judiciary rulings offline for future 0-token searches
+    const autoRecords = [
+      ...tnaEntries.slice(0, 6).map((e) => ({
+        corpusName: 'Auto-Cached TNA Rulings',
+        title: e.title,
+        citation: '',
+        court: e.courtOrType,
+        publishedDate: e.published,
+        url: e.url,
+        summary: e.summary,
+        fullTextExcerpt: `${e.title}. ${e.summary}`,
+        citedCases: citedInTna.slice(0, 5).join('; ')
+      })),
+      ...govUkTribunalEntries.slice(0, 6).map((e) => ({
+        corpusName: 'Auto-Cached GOV.UK Tribunals',
+        title: e.title,
+        citation: '',
+        court: e.courtOrType,
+        publishedDate: e.published,
+        url: e.url,
+        summary: e.summary,
+        fullTextExcerpt: `${e.title}. ${e.summary}`
+      })),
+      ...judiciaryEntries.slice(0, 4).map((e) => ({
+        corpusName: 'Auto-Cached Judiciary.uk',
+        title: e.title,
+        citation: '',
+        court: e.courtOrType,
+        publishedDate: e.published,
+        url: e.url,
+        summary: e.summary,
+        fullTextExcerpt: `${e.title}. ${e.summary}`
+      }))
+    ];
+    if (autoRecords.length) {
+      await upsertLocalCorpusRecords(autoRecords, false);
+    }
+
+    // Token & Quota Saving: skip paid/quota Tavily when local open corpora already match >= 3 cases
+    const { bailiiWebEntries, tavilyQueries } = (tavilyKey && !hasStrongLocalCoverage)
       ? await runTavilyBailiiAndCommentarySearch(framing, config, citedInTna, tavilyKey, signal)
       : { bailiiWebEntries: [], tavilyQueries: [] };
-    return { tnaEntries, legislationEntries, citedInTna, bailiiWebEntries, tavilyQueries };
+
+    return {
+      localCorpusEntries,
+      tnaEntries,
+      govUkTribunalEntries,
+      judiciaryEntries,
+      eurLexEntries,
+      legislationEntries,
+      citedInTna,
+      bailiiWebEntries,
+      tavilyQueries,
+      skippedExternalGroundingForLocalSavings: hasStrongLocalCoverage
+    };
   }
 
   // ---- Gemini REST Call ----
@@ -1305,8 +1987,8 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     el('researchBtn').disabled = true;
 
     try {
-      // Step 1 (0 API tokens): Local keyword extraction + Sweeps 1 & 2 (TNA & legislation.gov.uk)
-      setPipelineStage('Step 1: Sweeps 1 & 2 (TNA & legislation.gov.uk — 0 API Tokens)', 'Extracting local statutory/common-law keywords & querying official Atom feeds…');
+      // Step 0 & 1 (0 API tokens): Local Open Corpora FIRST -> Official free UK databases
+      setPipelineStage('Step 0 & 1: Local Corpora Vault + Free UK Legal Feeds (0 API Tokens)', 'Searching local offline case-law corpora first to save tokens, then TNA, GOV.UK, Judiciary & legislation.gov.uk…');
       const localHints = extractLocalSearchHints(query);
       const sweeps = await runSweeps1And2(localHints, config, signal);
 
@@ -1319,7 +2001,9 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       const candidates = readyCandidates.length > 0 ? readyCandidates : failoverChain;
 
       let synthRes = null;
-      let groundingFallbackNote = '';
+      let groundingFallbackNote = sweeps.skippedExternalGroundingForLocalSavings
+        ? `Token-Saver Mode: External Google Search Grounding & Tavily were skipped automatically because ${sweeps.localCorpusEntries.length} matching case(s) were grounded locally first from your IndexedDB Corpora Vault.`
+        : '';
       const failoverFailures = [];
 
       const formatGroundingSkipReason = (httpCode, rawMessage) => {
@@ -1337,7 +2021,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       const runGeminiCandidate = async (geminiKey) => {
         const usePro = config.deepAnalysisPro && !sessionProBlocked;
         const targetModel = usePro ? PRO_MODEL : FLASH_MODEL;
-        const groundingSettingOn = isGeminiGroundingEnabled();
+        const groundingSettingOn = isGeminiGroundingEnabled() && !sweeps.skippedExternalGroundingForLocalSavings;
         const attemptSearch = groundingSettingOn && !sessionGroundingBlocked;
 
         const invokeFlashWithoutSearch = async (reasonMsg) => {
@@ -1475,7 +2159,15 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       const tableOfCases = Array.from(new Set((raw.tableOfCases || []).map((c) => c.trim().replace(/\.$/, '')))).sort((a, b) => stripMarkdown(a).localeCompare(stripMarkdown(b)));
       const tableOfLegislation = Array.from(new Set((raw.tableOfLegislation || []).map((l) => l.trim().replace(/\.$/, '')))).sort();
 
-      const feedSources = [...sweeps.tnaEntries, ...sweeps.legislationEntries, ...(sweeps.bailiiWebEntries || [])]
+      const feedSources = [
+        ...(sweeps.localCorpusEntries || []),
+        ...sweeps.tnaEntries,
+        ...(sweeps.govUkTribunalEntries || []),
+        ...(sweeps.judiciaryEntries || []),
+        ...(sweeps.eurLexEntries || []),
+        ...sweeps.legislationEntries,
+        ...(sweeps.bailiiWebEntries || [])
+      ]
         .filter((e) => isSafeHttpUrl(e.url))
         .map((e) => ({ title: `${e.sweepSource}: ${e.title}`, url: e.url }));
       const groundingSources = [];
@@ -1512,6 +2204,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         modelUsed: synthRes.modelUsed,
         tnaFeedHitsCount: sweeps.tnaEntries.length,
         legislationFeedHitsCount: sweeps.legislationEntries.length,
+        localCorpusHitsCount: (sweeps.localCorpusEntries || []).length,
         servedFromCache: false
       };
 
@@ -1550,11 +2243,22 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
   }
 
   function buildSynthesisPrompt(query, config, localHints, sweeps) {
+    const localLines = (sweeps.localCorpusEntries || []).length
+      ? `\nSTEP 0 RESULTS — LOCAL OFFLINE CASE-LAW & OPEN RESEARCH CORPORA (SEARCHED FIRST — PRIORITISE THESE TO SAVE TOKENS):\n${sweeps.localCorpusEntries.slice(0, 6).map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}, ${e.published}) — ${e.url}${e.summary ? `\n   Excerpt: ${e.summary}` : ''}`).join('\n')}\n`
+      : '';
     const tnaLines = sweeps.tnaEntries.length
       ? sweeps.tnaEntries.map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}, ${e.published}) — ${e.url}`).join('\n')
       : 'None returned directly from Atom; search caselaw.nationalarchives.gov.uk FIRST for newest 2001–present rulings before falling back to bailii.org.';
     const citedLines = (sweeps.citedInTna || []).length
       ? `\nCASES CITED INSIDE NEWEST TNA AUTHORITIES (TRACE ON BAILII AFTER EXHAUSTING TNA):\n${sweeps.citedInTna.map((c, i) => `${i + 1}. ${c}`).join('\n')}\n`
+      : '';
+    const extraTribunalEntries = [
+      ...(sweeps.govUkTribunalEntries || []),
+      ...(sweeps.judiciaryEntries || []),
+      ...(sweeps.eurLexEntries || [])
+    ];
+    const extraLines = extraTribunalEntries.length
+      ? `\nGOV.UK TRIBUNALS, COURTS & TRIBUNALS JUDICIARY & RETAINED EU FEEDS:\n${extraTribunalEntries.slice(0, 8).map((e, i) => `${i + 1}. [${e.sweepSource}] ${e.title} (${e.courtOrType}, ${e.published}) — ${e.url}`).join('\n')}\n`
       : '';
     const legLines = sweeps.legislationEntries.length
       ? sweeps.legislationEntries.map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}) — ${e.url}`).join('\n')
@@ -1564,7 +2268,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       : '';
     const lensBlock = buildSpecialistLensBlock(config, 4500);
 
-    return `Perform BOTH (A) the FACT-TO-ISSUE SPOTTER inside \`framing\` AND (B) SWEEP 3 (TNA-First Authority Cascade -> Exhaust TNA -> Trace Cited Cases & Older Precedents on BAILII + Open-Access Commentary) + full Research Pack synthesis in ONE JSON response.
+    return `Perform BOTH (A) the FACT-TO-ISSUE SPOTTER inside \`framing\` AND (B) Step 0 Local Corpora Priority -> TNA-First Authority Cascade -> Exhaust TNA -> Trace Cited Cases & Older Precedents on BAILII + Open-Access Commentary in ONE JSON response.
 
 USER SCENARIO:
 ${query}
@@ -1572,10 +2276,10 @@ ${query}
 LOCAL FEED HINTS:
 - Query Hints: ${(localHints.statutorySearchQueries || []).join(' | ')}
 - Statute Keywords: ${(localHints.statuteTitleKeywords || []).join(', ')}
-
+${localLines}
 SWEEP 1 (TNA FIND CASE LAW 2001–PRESENT, SORTED NEWEST-FIRST — PRIORITISE THESE FIRST):
 ${tnaLines}
-${citedLines}
+${citedLines}${extraLines}
 SWEEP 2 (LEGISLATION.GOV.UK):
 ${legLines}
 ${bailiiLines}
@@ -1586,19 +2290,31 @@ SOURCE TOGGLES: cases=${config.bailiiAndTna}, statutes=${config.legislationGovUk
 ${lensBlock ? `\n${lensBlock}\n` : ''}
 REQUIREMENTS:
 1. Populate \`framing\`: 3–6 chronologicalMaterialFacts, legalDoctrinesAndIssues, causesOfActionAndProtections, limitationAlerts, EXACTLY 2 statutorySearchQueries, EXACTLY 2 commonLawSearchQueries, and 2–3 statuteTitleKeywords.
-2. TNA-FIRST AUTHORITY CASCADE & BAILII LINEAGE TRACING: Do NOT lead with 19th-century or pre-2001 authorities when newer TNA rulings exist. If cases=true, retrieve 6 to 12 cases total (at least 2–4 distinct cases per triggered legal issue) following this order:
-   - STEP A (TNA FIRST): Open \`executiveSummary\` and \`analysisSections\` with the newest relevant binding or persuasive rulings from The National Archives (caselaw.nationalarchives.gov.uk, 2015–present and 2001–present). Exhaust TNA case law before falling back to pre-2001 cases.
+2. LOCAL CORPORA FIRST + TNA-FIRST AUTHORITY CASCADE & BAILII LINEAGE TRACING: Do NOT lead with 19th-century or pre-2001 authorities when newer TNA or local corpus rulings exist. If cases=true, retrieve 6 to 12 cases total (at least 2–4 distinct cases per triggered legal issue) following this order:
+   - STEP 0 (LOCAL OPEN CORPORA FIRST): Rely on matching judgments & excerpts from STEP 0 local corpora first to avoid redundant web lookups.
+   - STEP A (TNA, GOV.UK TRIBUNALS & JUDICIARY.UK): Open \`executiveSummary\` and \`analysisSections\` with the newest relevant binding or persuasive rulings from TNA (2015–present and 2001–present), GOV.UK Tribunals, or Judiciary.uk before falling back to pre-2001 cases.
    - STEP B (BAILII BACKWARD-CITATION TRACING): Turn to BAILII (\`site:bailii.org\`) AFTER exhausting newer TNA rulings specifically to retrieve foundational or qualifying authorities CITED INSIDE those newest TNA judgments (including those listed above), plus pre-2001 landmarks only where modern TNA law leaves a gap.
    - STEP C (COMPLETE ARGUMENT & COUNTER-ARGUMENT): Show how newer TNA decisions apply, extend, qualify, or distinguish BAILII-traced precedents for BOTH primary arguments and counter-arguments (e.g. pairing *Felthouse v Bindley* with *Brogden v Metropolitan Railway Co* (1877) and modern appellate conduct/estoppel authorities where relevant).
 3. Merge and deduplicate authorities, rank strictly Tier 1 -> Tier 5 and newest-first within each tier, score currency, keep each case field to 1–3 crisp sentences, and cite every retrieved case in OSCOLA 4th Edition footnotes and tableOfCases.`;
   }
 
   function buildCompactSynthesisPrompt(query, config, sweeps) {
+    const localLines = (sweeps.localCorpusEntries || []).length
+      ? `\nSTEP 0 LOCAL OPEN CORPORA (PRIORITISE FIRST):\n${sweeps.localCorpusEntries.slice(0, 5).map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}, ${e.published}) ${e.url}${e.summary ? ` — ${e.summary.slice(0, 180)}` : ''}`).join('\n')}`
+      : '';
     const tnaLines = sweeps.tnaEntries.length
       ? sweeps.tnaEntries.slice(0, 6).map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}, ${e.published}) ${e.url}`).join('\n')
       : 'None returned.';
     const citedLines = (sweeps.citedInTna || []).length
       ? `\nCASES CITED INSIDE TNA JUDGMENTS (TRACE ON BAILII):\n${sweeps.citedInTna.slice(0, 6).map((c, i) => `${i + 1}. ${c}`).join('\n')}`
+      : '';
+    const extraTribunalEntries = [
+      ...(sweeps.govUkTribunalEntries || []),
+      ...(sweeps.judiciaryEntries || []),
+      ...(sweeps.eurLexEntries || [])
+    ];
+    const extraLines = extraTribunalEntries.length
+      ? `\nGOV.UK / JUDICIARY / RETAINED EU:\n${extraTribunalEntries.slice(0, 5).map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}, ${e.published}) ${e.url}`).join('\n')}`
       : '';
     const legLines = sweeps.legislationEntries.length
       ? sweeps.legislationEntries.slice(0, 4).map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}) ${e.url}`).join('\n')
@@ -1611,12 +2327,12 @@ REQUIREMENTS:
 
 SCENARIO: ${query}
 MODE: ${config.researchMode} | SCOPE: ${config.jurisdictionScope}
-TOGGLES: cases=${config.bailiiAndTna}, statutes=${config.legislationGovUk}, commentary=${config.openAccessCommentary}${compactLens ? `\n${compactLens}` : ''}
+TOGGLES: cases=${config.bailiiAndTna}, statutes=${config.legislationGovUk}, commentary=${config.openAccessCommentary}${compactLens ? `\n${compactLens}` : ''}${localLines}
 TNA CASES (NEWEST FIRST — PRIORITISE FIRST):
-${tnaLines}${citedLines}
+${tnaLines}${citedLines}${extraLines}
 LEGISLATION.GOV.UK:
 ${legLines}${bailiiLines}
-RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation alerts, 2 statutory queries, 2 common-law queries, 2-3 keywords). If cases=true, lead with newest TNA 2001–present persuasive/binding authorities first; only fall back to BAILII after exhausting TNA or to retrieve earlier precedents cited inside those newer TNA rulings (5-8 authorities total, ranked Tier 1->5 and newest-first within each tier, 1-2 crisp sentences each). Include all cases in oscolaFootnotes ('.') and tableOfCases (no '.').`;
+RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation alerts, 2 statutory queries, 2 common-law queries, 2-3 keywords). If cases=true, prioritise STEP 0 local corpora & newest TNA 2001–present persuasive/binding authorities first; only fall back to BAILII after exhausting TNA or to retrieve earlier precedents cited inside those newer TNA rulings (5-8 authorities total, ranked Tier 1->5 and newest-first within each tier, 1-2 crisp sentences each). Include all cases in oscolaFootnotes ('.') and tableOfCases (no '.').`;
   }
 
   function setPipelineStage(title, detail) {
@@ -1726,7 +2442,8 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
       badges.appendChild(s);
     };
     addPill(`${result.config.researchMode === 'LAW_STUDENT' ? 'Law Student Mode' : 'Practitioner Mode'} · ${result.analysisFrameworkLabel}`);
-    addPill(`${result.modelUsed} · TNA: ${result.tnaFeedHitsCount} · Leg.gov.uk: ${result.legislationFeedHitsCount}`, 'tag-query');
+    const localBadgePrefix = result.localCorpusHitsCount > 0 ? `Local Corpus: ${result.localCorpusHitsCount} · ` : '';
+    addPill(`${result.modelUsed} · ${localBadgePrefix}TNA: ${result.tnaFeedHitsCount} · Leg.gov.uk: ${result.legislationFeedHitsCount}`, 'tag-query');
     if (result.servedFromCache) addPill('Offline Cache · 0 API Tokens', 'tag-brass');
 
     summaryCard.appendChild(badges);
@@ -2659,5 +3376,222 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
         showToast('Unable to read document file.');
       }
     };
+
+    // ---- Local Case-Law & Open Research Corpora Vault UI ----
+    const setCorpusStatus = (msg) => {
+      const box = el('corpusStatusMsg');
+      if (!box) return;
+      if (!msg) {
+        box.textContent = '';
+        box.classList.add('hidden');
+      } else {
+        box.textContent = msg;
+        box.classList.remove('hidden');
+      }
+    };
+
+    const refreshLocalCorpusUi = async () => {
+      const stats = await getLocalCorpusStats();
+      if (el('corpusCountBadge')) el('corpusCountBadge').textContent = String(stats.totalCount);
+      if (el('corpusModalTotal')) el('corpusModalTotal').textContent = String(stats.totalCount);
+      const listEl = el('corpusBucketsList');
+      if (!listEl) return;
+      listEl.innerHTML = '';
+      if (!stats.buckets.length) {
+        listEl.innerHTML = '<p class="muted-small">No local case-law corpus indexed yet. Import an open research dataset or mirror TNA/GOV.UK/Judiciary above.</p>';
+        return;
+      }
+      stats.buckets.forEach((b) => {
+        const row = document.createElement('div');
+        row.className = 'recent-item';
+        const info = document.createElement('div');
+        info.style.flex = '1';
+        const title = document.createElement('div');
+        title.className = 'recent-title';
+        title.textContent = b.corpusName;
+        const meta = document.createElement('div');
+        meta.className = 'recent-meta';
+        meta.textContent = `${b.count} rulings · ${b.isUserCorpus ? 'Imported / Mirrored (Boosted Priority)' : 'Auto-Cached Feed'}`;
+        info.append(title, meta);
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'link-btn';
+        del.textContent = '✕';
+        del.onclick = async () => {
+          await clearLocalCorpusBucket(b.corpusName);
+          setCorpusStatus(`Removed '${b.corpusName}' from local IndexedDB.`);
+          await refreshLocalCorpusUi();
+        };
+        row.append(info, del);
+        listEl.appendChild(row);
+      });
+    };
+
+    if (el('prioritiseLocalCorpusToggle')) {
+      el('prioritiseLocalCorpusToggle').checked = isPrioritiseLocalCorpusEnabled();
+      el('prioritiseLocalCorpusToggle').onchange = (ev) => {
+        localStorage.setItem(STORAGE_KEY_PRIORITISE_LOCAL, String(Boolean(ev.target.checked)));
+        showToast(ev.target.checked ? 'Local Corpora prioritised FIRST (Token Saver).' : 'Local Corpora used alongside live web sweeps.');
+      };
+    }
+
+    const openCorpusModal = async () => {
+      await refreshLocalCorpusUi();
+      el('corpusModalBackdrop').classList.remove('hidden');
+    };
+    if (el('openCorpusBtn')) el('openCorpusBtn').onclick = openCorpusModal;
+    if (el('closeCorpusBtn')) el('closeCorpusBtn').onclick = () => el('corpusModalBackdrop').classList.add('hidden');
+    if (el('doneCorpusBtn')) el('doneCorpusBtn').onclick = () => el('corpusModalBackdrop').classList.add('hidden');
+
+    const runOfflineCorpusSearchUi = async () => {
+      const q = (el('corpusSearchInput')?.value || '').trim();
+      const box = el('corpusSearchResults');
+      if (!box) return;
+      box.innerHTML = '';
+      if (!q) {
+        setCorpusStatus('Enter keywords to search local IndexedDB corpora.');
+        return;
+      }
+      const hits = await searchLocalCorpus([q], 12);
+      if (!hits.length) {
+        setCorpusStatus(`No offline matches for '${q}'. Import an Open Research Corpus or mirror TNA/GOV.UK first.`);
+        return;
+      }
+      setCorpusStatus(`Found ${hits.length} offline judgment(s) using 0 API tokens.`);
+      hits.forEach((h) => {
+        const row = document.createElement('div');
+        row.className = 'recent-item';
+        row.style.flexDirection = 'column';
+        row.style.alignItems = 'flex-start';
+        const title = document.createElement('div');
+        title.className = 'recent-title';
+        title.textContent = h.title;
+        const meta = document.createElement('div');
+        meta.className = 'recent-meta';
+        meta.textContent = `${h.sweepSource} · ${h.courtOrType}${h.published ? ` · ${h.published}` : ''}`;
+        const snip = document.createElement('div');
+        snip.className = 'muted-small';
+        snip.textContent = h.summary;
+        const actRow = document.createElement('div');
+        actRow.style.display = 'flex';
+        actRow.style.gap = '8px';
+        actRow.style.marginTop = '4px';
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'chip-btn';
+        copyBtn.textContent = 'Copy Title';
+        copyBtn.onclick = () => copyText('case citation', h.title);
+        actRow.appendChild(copyBtn);
+        if (isSafeHttpUrl(h.url)) {
+          const link = document.createElement('a');
+          link.href = h.url;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.className = 'chip-btn';
+          link.textContent = 'Open Source ↗';
+          actRow.appendChild(link);
+        }
+        row.append(title, meta, snip, actRow);
+        box.appendChild(row);
+      });
+    };
+    if (el('corpusSearchBtn')) el('corpusSearchBtn').onclick = runOfflineCorpusSearchUi;
+    if (el('corpusSearchInput')) {
+      el('corpusSearchInput').onkeydown = (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          runOfflineCorpusSearchUi();
+        }
+      };
+    }
+
+    if (el('corpusFileBtn')) el('corpusFileBtn').onclick = () => el('corpusFileInput').click();
+    if (el('corpusFileInput')) {
+      el('corpusFileInput').onchange = async (ev) => {
+        const file = ev.target.files?.[0];
+        ev.target.value = '';
+        if (!file) return;
+        const label = (el('corpusLabelInput')?.value || '').trim() || file.name.replace(/\.[^.]+$/, '');
+        setCorpusStatus(`Indexing ${file.name} locally into IndexedDB…`);
+        try {
+          const buf = await file.arrayBuffer();
+          const res = await importCorpusFromArrayBuffer(buf, file.name, label);
+          const truncNote = res.truncated ? ' (capped at batch limit)' : '';
+          setCorpusStatus(`Indexed ${res.importedCount} case(s) into '${res.corpusName}'${truncNote}.`);
+          await refreshLocalCorpusUi();
+        } catch (err) {
+          setCorpusStatus(`Import failed: ${err.message || 'unable to parse file'}`);
+        }
+      };
+    }
+
+    if (el('presetLexlmsBtn')) {
+      el('presetLexlmsBtn').onclick = () => {
+        el('corpusUrlInput').value = LEXLMS_UK_COURTS_URL;
+        el('corpusLabelInput').value = 'lexlms/lex_files (UK Courts)';
+      };
+    }
+
+    if (el('corpusDownloadUrlBtn')) {
+      el('corpusDownloadUrlBtn').onclick = async () => {
+        const rawUrl = (el('corpusUrlInput')?.value || '').trim();
+        if (!isSafeHttpUrl(rawUrl)) {
+          setCorpusStatus('Enter a valid https:// Open Research Corpus URL.');
+          return;
+        }
+        const btn = el('corpusDownloadUrlBtn');
+        btn.disabled = true;
+        setCorpusStatus('Downloading open corpus archive into local IndexedDB…');
+        try {
+          const resp = await fetch(applyProxy(rawUrl, getCorsProxy()));
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const buf = await resp.arrayBuffer();
+          const guessName = rawUrl.split('?')[0].split('/').pop() || 'corpus.zip';
+          const label = (el('corpusLabelInput')?.value || '').trim() || guessName;
+          const res = await importCorpusFromArrayBuffer(buf, guessName, label);
+          const truncNote = res.truncated ? ' (capped at batch limit)' : '';
+          setCorpusStatus(`Downloaded & indexed ${res.importedCount} case(s) into '${res.corpusName}'${truncNote}.`);
+          await refreshLocalCorpusUi();
+        } catch (err) {
+          setCorpusStatus(`Download failed: ${err.message || 'CORS/network error (pick a downloaded .zip/.jsonl file directly if remote host blocks browser CORS)'}`);
+        } finally {
+          btn.disabled = false;
+        }
+      };
+    }
+
+    const bindMirrorBtn = (btnId, sourceType, label) => {
+      const btn = el(btnId);
+      if (!btn) return;
+      btn.onclick = async () => {
+        btn.disabled = true;
+        setCorpusStatus(`Mirroring latest batch from ${label} into local IndexedDB…`);
+        try {
+          const count = await syncLiveDatabaseToLocal(sourceType);
+          setCorpusStatus(count > 0
+            ? `Mirrored ${count} live rulings from ${label} into local IndexedDB.`
+            : `No rulings returned from ${label} (check CORS proxy setting if browser blocked remote feed).`);
+          await refreshLocalCorpusUi();
+        } catch (err) {
+          setCorpusStatus(`Mirror failed: ${err.message || 'network error'}`);
+        } finally {
+          btn.disabled = false;
+        }
+      };
+    };
+    bindMirrorBtn('syncTnaLocalBtn', 'tna', 'TNA Find Case Law');
+    bindMirrorBtn('syncGovUkLocalBtn', 'govuk', 'GOV.UK Tribunals');
+    bindMirrorBtn('syncJudiciaryLocalBtn', 'judiciary', 'Courts & Tribunals Judiciary');
+
+    if (el('clearAllCorpusBtn')) {
+      el('clearAllCorpusBtn').onclick = async () => {
+        await clearLocalCorpusBucket(null);
+        if (el('corpusSearchResults')) el('corpusSearchResults').innerHTML = '';
+        setCorpusStatus('Cleared all locally indexed case-law corpora.');
+        await refreshLocalCorpusUi();
+      };
+    }
+
+    refreshLocalCorpusUi();
   });
 })();
