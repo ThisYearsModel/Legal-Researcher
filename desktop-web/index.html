@@ -23,6 +23,7 @@
     </div>
     <div class="topbar-actions">
       <span id="engineStatusPill" class="header-pill">Flash · No Key Set</span>
+      <button id="openSkillsBtn" class="btn-secondary" type="button" aria-label="Open UK Legal Playbooks and Claude Plugins">🧩 Playbooks &amp; Plugins</button>
       <button id="openSettingsBtn" class="btn-header" type="button" aria-label="Open BYOK Settings">⚙ BYOK Settings</button>
     </div>
   </header>
@@ -33,6 +34,21 @@
 
   <div class="workspace-shell">
     <aside id="sidebarControls" class="sidebar">
+      <div class="sidebar-section">
+        <h2 class="sidebar-heading">Practice Playbook / Claude Skill</h2>
+        <select id="playbookSelect" style="width:100%;padding:9px;border:1px solid var(--border-rule);border-radius:8px;background:#fff;font-size:0.86rem;">
+          <option value="GENERAL_RESEARCH">General Research &amp; Authorities</option>
+          <option value="CONTRACT_FIRST_READ">Contract First-Read (SIGN / NEGOTIATE / WALK)</option>
+          <option value="CLAUSE_REDLINE">Clause Redline &amp; Counter-Proposals</option>
+          <option value="UK_GDPR_AUDIT">UK GDPR &amp; Data Protection Audit</option>
+          <option value="IR35_EMPLOYMENT">IR35 &amp; Employment Status Check</option>
+          <option value="RENTERS_TENANCY">Residential Tenancy &amp; Renters' Rights</option>
+          <option value="CORPORATE_NDA">NDA &amp; Confidentiality Review</option>
+        </select>
+        <div id="activeCustomSkillNote" class="muted-small hidden"></div>
+        <button id="sidebarOpenSkillsBtn" class="btn-secondary" type="button" style="width:100%;font-size:0.82rem;">Browse GitHub / .md Plugins…</button>
+      </div>
+
       <div class="sidebar-section">
         <h2 class="sidebar-heading">Smart Model Routing</h2>
         <label class="toggle-card">
@@ -124,10 +140,14 @@
           <button class="chip-btn" type="button" data-sample="0">Offer, Silence &amp; Unsolicited Goods</button>
           <button class="chip-btn" type="button" data-sample="1">Surveyor Negligence &amp; Limitation</button>
           <button class="chip-btn" type="button" data-sample="2">Welsh Housing Possession (Senedd)</button>
+          <button class="chip-btn" type="button" data-sample="3">SaaS Contract Liability &amp; Indemnity</button>
+          <button class="chip-btn" type="button" data-sample="4">IR35 Contractor Status</button>
         </div>
 
-        <div class="query-actions">
+        <div class="query-actions" style="flex-wrap:wrap;">
           <button id="researchBtn" class="btn-primary" type="button">Research Authorities</button>
+          <button id="loadDocBtn" class="btn-secondary" type="button">📄 Load .txt / .md Doc</button>
+          <input id="loadDocFileInput" type="file" accept=".txt,.md,.markdown,.csv" class="hidden" />
           <button id="clearQueryBtn" class="btn-secondary" type="button">Clear</button>
         </div>
       </section>
@@ -255,6 +275,49 @@
       <div class="modal-footer">
         <button id="cancelSettingsBtn" class="btn-secondary" type="button">Cancel</button>
         <button id="saveSettingsBtn" class="btn-primary" type="button">Save Locally</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- UK Legal Playbooks & Claude SKILL.md Plugins Modal -->
+  <div id="skillsModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="skillsModalTitle">
+    <div class="modal" style="max-width:640px;">
+      <div class="modal-header">
+        <h2 id="skillsModalTitle">UK Legal Playbooks &amp; Claude Plugins</h2>
+        <button id="closeSkillsBtn" class="icon-btn dark" type="button" aria-label="Close Playbooks and Plugins">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="instructions-box">
+          <strong>Runtime Claude <code>SKILL.md</code> Importer:</strong> Browse and install live skills or agent prompts directly from <a href="https://github.com/davendra/uk-legal-skills" target="_blank" rel="noopener noreferrer">davendra/uk-legal-skills</a> or import any local <code>.md</code> skill file.
+        </div>
+
+        <label class="field-label" for="githubSkillsRepoInput">GitHub Repository (owner/repo)</label>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <input id="githubSkillsRepoInput" type="text" value="davendra/uk-legal-skills" style="flex:1;" />
+          <button id="fetchGithubSkillsBtn" class="btn-primary" type="button" style="padding:10px 14px;white-space:nowrap;">Fetch Skills</button>
+        </div>
+
+        <input id="skillsFilterInput" type="text" placeholder="Filter catalog (e.g. first-read, gdpr, ir35, redline, nda)…" class="hidden" />
+        <div id="githubSkillsCatalogList" style="display:flex;flex-direction:column;gap:6px;max-height:210px;overflow-y:auto;"></div>
+
+        <label class="field-label" for="customSkillUrlInput">Import Custom GitHub / Raw <code>.md</code> URL or Local File</label>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <input id="customSkillUrlInput" type="url" placeholder="https://github.com/davendra/uk-legal-skills/blob/main/skills/..." style="flex:1;min-width:200px;" />
+          <button id="importSkillUrlBtn" class="btn-secondary" type="button">Import URL</button>
+          <button id="importSkillFileBtn" class="btn-secondary" type="button">Pick .md File</button>
+          <input id="importSkillFileInput" type="file" accept=".md,.markdown,.txt" class="hidden" />
+        </div>
+
+        <div class="sidebar-row-between" style="margin-top:6px;">
+          <span class="field-label">Saved Claude Skills (Local Browser Storage)</span>
+          <button id="deactivateCustomSkillBtn" class="link-btn hidden" type="button">Use Built-in Playbook Instead</button>
+        </div>
+        <div id="savedSkillsList" style="display:flex;flex-direction:column;gap:6px;max-height:170px;overflow-y:auto;">
+          <p class="muted-small">No custom Claude SKILL.md plugins imported yet.</p>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="doneSkillsBtn" class="btn-primary" type="button">Done</button>
       </div>
     </div>
   </div>

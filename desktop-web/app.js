@@ -8,12 +8,46 @@
   const STORAGE_KEY_OAI_BASE = 'ew_legal_oai_base_url';
   const STORAGE_KEY_OAI_MODEL = 'ew_legal_oai_model';
   const STORAGE_KEY_OAI_KEY = 'ew_legal_oai_api_key';
+  const STORAGE_KEY_SKILLS = 'ew_legal_imported_skills';
+  const STORAGE_KEY_ACTIVE_SKILL = 'ew_legal_active_skill_id';
   const DB_NAME = 'ew_legal_research_db';
   const DB_STORE = 'research_packs';
   const FLASH_MODEL = 'gemini-3.5-flash-lite';
   const PRO_MODEL = 'gemini-4-hydrogen';
   let sessionGroundingBlocked = false;
   let sessionProBlocked = false;
+  let cachedGithubCatalog = [];
+
+  const LEGAL_PLAYBOOKS = {
+    GENERAL_RESEARCH: {
+      label: 'General Research',
+      directive: ''
+    },
+    CONTRACT_FIRST_READ: {
+      label: 'First-Read Triage',
+      directive: 'SPECIALIST PLAYBOOK — CONTRACT FIRST-READ TRIAGE: Deliver a clear Senior Counsel verdict (**SIGN**, **NEGOTIATE**, or **WALK**) in executiveSummary with a structured Likelihood × Severity risk matrix in analysisSections. Audit uncapped indemnities, limitation of liability (UCTA 1977 / CRA 2015), liquidated damages vs penalty clauses (*Makdessi*), auto-renewal, IP assignment, and termination traps.'
+    },
+    CLAUSE_REDLINE: {
+      label: 'Clause Redline',
+      directive: 'SPECIALIST PLAYBOOK — CLAUSE REDLINE & MARKUP: Identify every onerous or ambiguous clause, quote the problematic trigger briefly, explain the English & Welsh statutory/common-law exposure, and provide concrete replacement wording plus a commercial fallback position in analysisSections.'
+    },
+    UK_GDPR_AUDIT: {
+      label: 'UK GDPR Audit',
+      directive: 'SPECIALIST PLAYBOOK — UK GDPR & DATA PROTECTION AUDIT: Assess compliance strictly under retained UK GDPR, Data Protection Act 2018, and PECR (as amended). Check Art 6/9 lawful bases, Art 28 mandatory processor terms, international transfers (UK IDTA / Addendum), DSAR timelines, and ICO enforcement guidance.'
+    },
+    IR35_EMPLOYMENT: {
+      label: 'IR35 & Employment',
+      directive: 'SPECIALIST PLAYBOOK — IR35 & EMPLOYMENT STATUS: Analyse off-payroll working (ITEPA 2003, Pt 2 Ch 8/10) and Employment Rights Act 1996 status using the three-stage *Ready Mixed Concrete* test, personal service/substitution, *PGMOL* mutuality of obligation & control framework, and *Autoclenz* sham-contract substance over form.'
+    },
+    RENTERS_TENANCY: {
+      label: 'Tenancy & Housing',
+      directive: 'SPECIALIST PLAYBOOK — RESIDENTIAL TENANCY & RENTERS\' RIGHTS: Examine tenancy security, possession grounds (Housing Act 1988 s 8/s 21 and Renters\' Rights reforms, or Renting Homes (Wales) Act 2016 in Welsh focus), tenancy deposit protection (Housing Act 2004, ss 213–215), Tenant Fees Act 2019, and Homes (Fitness for Human Habitation) Act 2018.'
+    },
+    CORPORATE_NDA: {
+      label: 'NDA Review',
+      directive: 'SPECIALIST PLAYBOOK — NDA & CONFIDENTIALITY REVIEW: Audit definition overreach, standard carve-outs (public domain, prior knowledge, independent development, mandatory legal/regulatory disclosures), whistleblowing protection (ERA 1996, s 43J), duration, equitable breach of confidence (*Coco v AN Clark*), and non-solicitation enforceability (*Tillman v Egon Zehnder*).'
+    }
+  };
 
   const SYSTEM_INSTRUCTION = `You are an expert English and Welsh legal research assistant serving law students and legal practitioners. You search BAILII, The National Archives, legislation.gov.uk, and open-access legal commentary, strictly enforcing the English and Welsh doctrine of precedent (stare decisis) and OSCOLA (4th Edition) citation rules.
 
@@ -54,7 +88,9 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
   const SAMPLE_SCENARIOS = [
     "A collector wrote to a local shop offering £500 for a vintage watch and added 'If I hear nothing by Friday, I will assume the watch is mine.' The shop never replied and sold it elsewhere. Separately, a publisher posted an unsolicited £80 legal textbook to the collector with an invoice demanding payment unless returned within 14 days. What are the collector's rights and liabilities?",
     "A structural surveyor negligently failed to spot dry rot in a residential property purchased by a buyer in England who relied on the valuation report. Seven years later the buyer discovers severe floor collapse. Can the buyer recover repair costs in tort, and is the claim statute-barred?",
-    "A private landlord in Cardiff serves a notice to terminate a standard occupation contract without providing a written statement of contract. What are the statutory consequences under the Renting Homes (Wales) Act 2016?"
+    "A private landlord in Cardiff serves a notice to terminate a standard occupation contract without providing a written statement of contract. What are the statutory consequences under the Renting Homes (Wales) Act 2016?",
+    "Review this B2B SaaS clause under English law: 'Supplier's total aggregate liability is capped at £100 including for death or personal injury, whereas Customer grants Supplier an uncapped indemnity for all third-party claims and the 3-year term auto-renews unless terminated 180 days prior.' Give a SIGN/NEGOTIATE/WALK triage verdict and redline alternatives.",
+    "A software engineer operates via a personal service company for a UK bank for 18 months: the bank sets daily hours and agile sprints, prohibits delegation without bank veto, and pays a flat day rate with no financial risk of rectifying defective code. Assess off-payroll IR35 status under English law."
   ];
 
   const ISSUE_SPOTTER_SCHEMA = {
@@ -244,7 +280,10 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       config.bailiiAndTna,
       config.legislationGovUk,
       config.openAccessCommentary,
-      config.deepAnalysisPro
+      config.deepAnalysisPro,
+      config.playbook || 'GENERAL_RESEARCH',
+      config.activeSkillId || '',
+      (config.activeSkillInstructions || '').length
     ].join('|');
     const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
     return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -318,21 +357,80 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
   }
 
   // ---- Workspace Config & BYOK Settings ----
+  function getImportedSkills() {
+    try {
+      const list = JSON.parse(localStorage.getItem(STORAGE_KEY_SKILLS) || '[]');
+      return Array.isArray(list) ? list : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function saveImportedSkills(list) {
+    localStorage.setItem(STORAGE_KEY_SKILLS, JSON.stringify((list || []).slice(0, 40)));
+  }
+
+  function getActiveSkillId() {
+    return (localStorage.getItem(STORAGE_KEY_ACTIVE_SKILL) || '').trim();
+  }
+
+  function setActiveSkillId(id) {
+    localStorage.setItem(STORAGE_KEY_ACTIVE_SKILL, String(id || '').trim());
+    syncPlaybookSidebarUi();
+  }
+
+  function getActiveCustomSkill() {
+    const id = getActiveSkillId();
+    if (!id) return null;
+    return getImportedSkills().find((s) => s.id === id) || null;
+  }
+
+  function syncPlaybookSidebarUi() {
+    const activeSkill = getActiveCustomSkill();
+    const noteEl = el('activeCustomSkillNote');
+    const deactivateBtn = el('deactivateCustomSkillBtn');
+    if (activeSkill) {
+      noteEl.textContent = `Active Claude Plugin: ${activeSkill.name}`;
+      noteEl.classList.remove('hidden');
+      if (deactivateBtn) deactivateBtn.classList.remove('hidden');
+    } else {
+      noteEl.textContent = '';
+      noteEl.classList.add('hidden');
+      if (deactivateBtn) deactivateBtn.classList.add('hidden');
+    }
+  }
+
   function getConfig() {
     const modeEl = document.querySelector('input[name="researchMode"]:checked');
     const scopeEl = document.querySelector('input[name="jurisdictionScope"]:checked');
+    const playbook = el('playbookSelect')?.value || 'GENERAL_RESEARCH';
+    const activeSkill = getActiveCustomSkill();
     return {
       researchMode: modeEl ? modeEl.value : 'LAW_STUDENT',
       jurisdictionScope: scopeEl ? scopeEl.value : 'INCLUDE_PERSUASIVE',
       bailiiAndTna: el('toggleBailiiTna').checked,
       legislationGovUk: el('toggleLegislation').checked,
       openAccessCommentary: el('toggleCommentary').checked,
-      deepAnalysisPro: el('deepAnalysisToggle').checked
+      deepAnalysisPro: el('deepAnalysisToggle').checked,
+      playbook,
+      activeSkillId: activeSkill?.id || '',
+      activeSkillName: activeSkill?.name || '',
+      activeSkillInstructions: activeSkill?.markdownBody || '',
+      activeLensLabel: activeSkill?.name || (LEGAL_PLAYBOOKS[playbook]?.label || 'General Research')
     };
   }
 
   function saveWorkspacePrefs() {
-    localStorage.setItem(STORAGE_KEY_PREFS, JSON.stringify(getConfig()));
+    const cfg = getConfig();
+    localStorage.setItem(STORAGE_KEY_PREFS, JSON.stringify({
+      researchMode: cfg.researchMode,
+      jurisdictionScope: cfg.jurisdictionScope,
+      bailiiAndTna: cfg.bailiiAndTna,
+      legislationGovUk: cfg.legislationGovUk,
+      openAccessCommentary: cfg.openAccessCommentary,
+      deepAnalysisPro: cfg.deepAnalysisPro,
+      playbook: cfg.playbook
+    }));
     updateStatusPill();
   }
 
@@ -351,9 +449,11 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       if (typeof saved.legislationGovUk === 'boolean') el('toggleLegislation').checked = saved.legislationGovUk;
       if (typeof saved.openAccessCommentary === 'boolean') el('toggleCommentary').checked = saved.openAccessCommentary;
       if (typeof saved.deepAnalysisPro === 'boolean') el('deepAnalysisToggle').checked = saved.deepAnalysisPro;
+      if (saved.playbook && LEGAL_PLAYBOOKS[saved.playbook]) el('playbookSelect').value = saved.playbook;
     } catch {
       // Ignore malformed stored preferences
     }
+    syncPlaybookSidebarUi();
     updateStatusPill();
   }
 
@@ -380,14 +480,16 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
   function updateStatusPill() {
     const provider = getProvider();
     const pro = el('deepAnalysisToggle').checked;
+    const cfg = getConfig();
+    const lensSuffix = cfg.activeLensLabel && cfg.activeLensLabel !== 'General Research' ? ` · ${cfg.activeLensLabel}` : '';
     if (provider === 'openai_compat') {
       const oai = getOpenAiConfig();
-      el('engineStatusPill').textContent = `Local / OpenAI · ${oai.model || 'No Model'}`;
+      el('engineStatusPill').textContent = `Local / OpenAI · ${oai.model || 'No Model'}${lensSuffix}`;
       el('modelRoutingSub').textContent = `OpenAI-compatible (${oai.model || 'custom'}) active`;
       return;
     }
     const keySet = Boolean(getByokKey());
-    el('engineStatusPill').textContent = `${pro ? PRO_MODEL : FLASH_MODEL} · ${keySet ? '1-Call Quota Saver' : 'No Key Set'}`;
+    el('engineStatusPill').textContent = `${pro ? PRO_MODEL : FLASH_MODEL} · ${keySet ? '1-Call Quota Saver' : 'No Key Set'}${lensSuffix}`;
     el('modelRoutingSub').textContent = pro
       ? `Pro reasoning model (${PRO_MODEL}) · 1-call mode`
       : `Default: ${FLASH_MODEL} · 1-call quota saver`;
@@ -611,6 +713,10 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       return `${clean}/v1/chat/completions`;
     };
 
+    const isGroq = baseUrl.toLowerCase().includes('groq.com');
+    const isOpenRouter = baseUrl.toLowerCase().includes('openrouter.ai');
+    const openAiMaxTokens = isGroq ? 3200 : (isOpenRouter ? 6000 : 4096);
+
     const systemContent = `${COMPACT_SYSTEM_INSTRUCTION}\n\n${jsonSchemaHint}`;
     const sendReq = async (targetModel, useResponseFormat) => {
       const headers = { 'Content-Type': 'application/json' };
@@ -636,7 +742,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
             { role: 'user', content: prompt }
           ],
           temperature: 0.2,
-          max_tokens: 3200
+          max_tokens: openAiMaxTokens
         };
         if (useResponseFormat) payload.response_format = { type: 'json_object' };
       }
@@ -660,6 +766,41 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       return { resp, bodyData };
     };
 
+    const parseOpenAiResult = (resp, payloadData) => {
+      if (payloadData?.error) {
+        const errCode = payloadData.error.code || resp.status;
+        const msg = payloadData.error.message || JSON.stringify(payloadData.error).slice(0, 240);
+        if (errCode === 413 || String(msg).toLowerCase().includes('tokens per minute') || String(msg).toLowerCase().includes('tpm')) {
+          throw new Error(`Provider token-per-minute limit reached (${errCode}): ${msg}. Try OpenAI (ChatGPT), Anthropic Claude, OpenRouter, or Mistral in Settings.`);
+        }
+        const err = new Error(`API error (${errCode}): ${msg}`);
+        err.httpCode = Number(errCode) || resp.status;
+        throw err;
+      }
+      if (!resp.ok) {
+        const err = new Error(`HTTP ${resp.status} from API`);
+        err.httpCode = resp.status;
+        throw err;
+      }
+      const msgObj = payloadData?.choices?.[0]?.message;
+      const content = isAnthropic
+        ? (Array.isArray(payloadData?.content) ? payloadData.content.map((b) => b?.text || '').join('') : '')
+        : ((typeof msgObj?.content === 'string' && msgObj.content.trim())
+            ? msgObj.content
+            : (msgObj?.reasoning || msgObj?.reasoning_content || ''));
+      if (!String(content).trim()) {
+        throw new Error('Selected model returned empty or null content instead of structured JSON. Try again or click "Load Live Models" to pick a specific model.');
+      }
+      const parsed = extractJsonObject(content);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Selected model returned non-object JSON. Try again or pick a specific model.');
+      }
+      return {
+        parsed,
+        routedModel: payloadData?.model || ''
+      };
+    };
+
     let activeModel = modelName;
     let { resp: res, bodyData: data } = await invokeWithFormatFallback(activeModel);
     const errText = String(data?.error?.message || '').toLowerCase();
@@ -676,25 +817,27 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       }
     }
 
-    if (!res.ok) {
-      const msg = data?.error?.message || `HTTP ${res.status} from API`;
-      if (res.status === 413 || msg.toLowerCase().includes('tokens per minute') || msg.toLowerCase().includes('tpm')) {
-        throw new Error(`Provider token-per-minute limit reached (${res.status}): ${msg}. Try OpenAI (ChatGPT), Anthropic Claude, OpenRouter, or Mistral in Settings.`);
+    let extracted;
+    try {
+      extracted = parseOpenAiResult(res, data);
+    } catch (firstErr) {
+      const nonRetryable = [401, 402, 403, 413, 429].includes(res.status) || [401, 402, 403, 413, 429].includes(firstErr?.httpCode);
+      if (String(activeModel || '').trim().toLowerCase() === 'openrouter/free' && !nonRetryable) {
+        const retryResp = await sendReq(activeModel, false);
+        const retryData = await retryResp.json().catch(() => ({}));
+        extracted = parseOpenAiResult(retryResp, retryData);
+      } else {
+        throw firstErr;
       }
-      const err = new Error(msg);
-      err.httpCode = res.status;
-      throw err;
     }
-    const content = isAnthropic
-      ? (Array.isArray(data?.content) ? data.content.map((b) => b?.text || '').join('') : '')
-      : (data?.choices?.[0]?.message?.content || '');
-    if (!content) throw new Error('Provider returned an empty response.');
-    const tag = isAnthropic ? 'Claude' : 'OpenAI-Compat';
+
+    const tag = isAnthropic ? 'Claude' : (isOpenRouter ? 'OpenRouter' : 'OpenAI-Compat');
+    const displayModel = extracted.routedModel || activeModel;
     return {
-      parsed: extractJsonObject(content),
+      parsed: extracted.parsed,
       webSearchQueries: [],
       groundingSources: [],
-      modelUsed: activeModel === modelName ? `${activeModel} (${tag})` : `${activeModel} (Auto-Selected)`
+      modelUsed: activeModel === modelName && !extracted.routedModel ? `${displayModel} (${tag})` : `${displayModel} (${tag})`
     };
   }
 
@@ -724,11 +867,12 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       .filter((id) => id && !blocked.some((b) => id.toLowerCase().includes(b)));
     const rank = (id) => {
       const l = id.toLowerCase();
-      if (l.includes('gpt-4.1-mini') || l.includes('gpt-5-mini') || l.includes('claude-sonnet') || l.includes('mistral-small') || l.includes('gpt-oss-120b')) return 0;
-      if (l.includes('claude-haiku') || l.includes('gpt-4.1') || l.includes('qwen')) return 1;
-      if (l.includes('llama-4') || l.includes('llama-3.3')) return 2;
-      if (l.includes('gpt-oss-20b')) return 3;
-      if (l.includes('llama')) return 4;
+      if (l === 'openrouter/free' || l.endsWith(':free')) return 0;
+      if (l.includes('gpt-4.1-mini') || l.includes('gpt-5-mini') || l.includes('claude-sonnet') || l.includes('mistral-small') || l.includes('gpt-oss-120b')) return 1;
+      if (l.includes('claude-haiku') || l.includes('gpt-4.1') || l.includes('qwen')) return 2;
+      if (l.includes('llama-4') || l.includes('llama-3.3')) return 3;
+      if (l.includes('gpt-oss-20b')) return 4;
+      if (l.includes('llama')) return 5;
       return 10;
     };
     return [...new Set(ids)].sort((a, b) => rank(a) - rank(b));
@@ -916,7 +1060,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         config,
         framing,
         executiveSummary: raw.executiveSummary || '',
-        analysisFrameworkLabel: raw.analysisFrameworkLabel || config.researchMode,
+        analysisFrameworkLabel: raw.analysisFrameworkLabel || `${config.researchMode}${config.activeLensLabel !== 'General Research' ? ` · ${config.activeLensLabel}` : ''}`,
         analysisSections: raw.analysisSections || [],
         proceduralAndLimitationNotes: combinedNotes,
         cases,
@@ -954,6 +1098,19 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     }
   }
 
+  function buildSpecialistLensBlock(config, maxCustomChars = 4500) {
+    if (config.activeSkillInstructions && config.activeSkillInstructions.trim()) {
+      const cleaned = config.activeSkillInstructions
+        .replace(/```[\s\S]*?```/g, '')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim()
+        .slice(0, maxCustomChars);
+      return `ACTIVE SPECIALIST CLAUDE SKILL (${config.activeSkillName || 'Imported Plugin'}):\nApply this English & Welsh legal skill methodology inside executiveSummary and analysisSections while keeping valid JSON, strict stare decisis, and OSCOLA 4th Edition citations (ignore CLI/file/MCP calls):\n${cleaned}`;
+    }
+    const pb = LEGAL_PLAYBOOKS[config.playbook];
+    return pb?.directive || '';
+  }
+
   function buildSynthesisPrompt(query, config, localHints, sweeps) {
     const tnaLines = sweeps.tnaEntries.length
       ? sweeps.tnaEntries.map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}, ${e.published}) — ${e.url}`).join('\n')
@@ -961,6 +1118,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     const legLines = sweeps.legislationEntries.length
       ? sweeps.legislationEntries.map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}) — ${e.url}`).join('\n')
       : 'None returned directly from Atom; check legislation.gov.uk.';
+    const lensBlock = buildSpecialistLensBlock(config, 4500);
 
     return `Perform BOTH (A) the FACT-TO-ISSUE SPOTTER inside \`framing\` AND (B) SWEEP 3 (pre-2001 BAILII + open-access UK commentary) + full Research Pack synthesis in ONE JSON response.
 
@@ -980,7 +1138,7 @@ ${legLines}
 MODE: ${config.researchMode} (${config.researchMode === 'LAW_STUDENT' ? 'CLEO/IRAC explicitly weighing initial arguments against counter-arguments using foundational, qualifying, and recent authorities, plus dissents, policy tensions & academic critique' : 'Executive merits, CPR & Limitation Act 1980 alerts, distinguishing risks & counter-arguments weighing qualifying/recent cases & skeleton points'})
 JURISDICTION: ${config.jurisdictionScope}
 SOURCE TOGGLES: cases=${config.bailiiAndTna}, statutes=${config.legislationGovUk}, commentary=${config.openAccessCommentary}
-
+${lensBlock ? `\n${lensBlock}\n` : ''}
 REQUIREMENTS:
 1. Populate \`framing\`: 3–6 chronologicalMaterialFacts, legalDoctrinesAndIssues, causesOfActionAndProtections, limitationAlerts, EXACTLY 2 statutorySearchQueries, EXACTLY 2 commonLawSearchQueries, and 2–3 statuteTitleKeywords.
 2. DOCTRINAL DEPTH & COUNTER-ARGUMENT COMPLETENESS: Do NOT cite only a single landmark case per issue. If cases=true, retrieve 6 to 12 cases total (at least 2–4 distinct cases per triggered legal issue):
@@ -997,11 +1155,12 @@ REQUIREMENTS:
     const legLines = sweeps.legislationEntries.length
       ? sweeps.legislationEntries.slice(0, 4).map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}) ${e.url}`).join('\n')
       : 'None returned.';
+    const compactLens = buildSpecialistLensBlock(config, 2000);
     return `Produce a complete English & Welsh Legal Research Pack JSON (including \`framing\`) for this scenario.
 
 SCENARIO: ${query}
 MODE: ${config.researchMode} | SCOPE: ${config.jurisdictionScope}
-TOGGLES: cases=${config.bailiiAndTna}, statutes=${config.legislationGovUk}, commentary=${config.openAccessCommentary}
+TOGGLES: cases=${config.bailiiAndTna}, statutes=${config.legislationGovUk}, commentary=${config.openAccessCommentary}${compactLens ? `\n${compactLens}` : ''}
 TNA CASES (2001+):
 ${tnaLines}
 LEGISLATION.GOV.UK:
@@ -1569,7 +1728,7 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
     };
     el('presetOpenRouterBtn').onclick = () => {
       el('openAiBaseUrlInput').value = 'https://openrouter.ai/api/v1';
-      el('openAiModelInput').value = 'openai/gpt-4.1-mini';
+      el('openAiModelInput').value = 'openrouter/free';
       el('liveOpenAiModelsRow').innerHTML = '';
     };
     el('presetMistralBtn').onclick = () => {
@@ -1661,6 +1820,307 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
     el('clearCacheBtn').onclick = () => {
       clearAllCachedPacks();
       showToast('Cleared offline IndexedDB cache.');
+    };
+
+    // ---- Playbooks, GitHub uk-legal-skills Browser & Document Loader ----
+    const normalizeGitHubRawUrl = (rawUrl) => {
+      const trimmed = String(rawUrl || '').trim();
+      const match = trimmed.match(/^https?:\/\/github\.com\/([^/]+\/[^/]+)\/blob\/([^/]+)\/(.+)$/i);
+      return match ? `https://raw.githubusercontent.com/${match[1]}/${match[2]}/${match[3]}` : trimmed;
+    };
+
+    const formatSkillTitle = (raw) => String(raw || '')
+      .replace(/_/g, '-')
+      .split('-')
+      .filter(Boolean)
+      .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
+      .join(' ');
+
+    const parseSkillMarkdown = (rawMarkdown, fallbackName, sourceUrl = '', idOverride = '') => {
+      const normalized = String(rawMarkdown || '').replace(/\r\n/g, '\n').trim();
+      if (!normalized) throw new Error('Skill markdown file is empty.');
+      let fmName = '';
+      let fmDesc = '';
+      let body = normalized;
+      if (normalized.startsWith('---\n')) {
+        const endIdx = normalized.indexOf('\n---', 4);
+        if (endIdx > 0) {
+          const block = normalized.slice(4, endIdx);
+          block.split('\n').forEach((line) => {
+            const c = line.indexOf(':');
+            if (c > 0) {
+              const k = line.slice(0, c).trim().toLowerCase();
+              const v = line.slice(c + 1).trim().replace(/^["']|["']$/g, '');
+              if ((k === 'name' || k === 'title') && !fmName) fmName = v;
+              if ((k === 'description' || k === 'summary') && !fmDesc) fmDesc = v;
+            }
+          });
+          body = normalized.slice(endIdx + 4).trim() || normalized;
+        }
+      }
+      const h1 = (body.split('\n').find((l) => l.trim().startsWith('#')) || '').replace(/^#+\s*/, '').trim();
+      const name = (fmName || fallbackName || h1 || 'Imported UK Legal Skill').slice(0, 64);
+      const description = fmDesc || (body.split('\n').find((l) => {
+        const t = l.trim();
+        return t && !t.startsWith('#') && !t.startsWith('```');
+      }) || '').slice(0, 140);
+      const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      return {
+        id: idOverride || `skill:${slug || Date.now()}`,
+        name,
+        description,
+        sourceUrl,
+        markdownBody: body.slice(0, 12000)
+      };
+    };
+
+    const installSkillAndActivate = (skill) => {
+      const updated = [skill, ...getImportedSkills().filter((s) => s.id !== skill.id)];
+      saveImportedSkills(updated);
+      setActiveSkillId(skill.id);
+      updateStatusPill();
+      renderSavedSkillsList();
+      showToast(`Activated Claude skill: ${skill.name}`);
+    };
+
+    const renderSavedSkillsList = () => {
+      const container = el('savedSkillsList');
+      const list = getImportedSkills();
+      const activeId = getActiveSkillId();
+      container.innerHTML = '';
+      if (!list.length) {
+        container.innerHTML = '<p class="muted-small">No custom Claude SKILL.md plugins imported yet.</p>';
+        return;
+      }
+      list.forEach((skill) => {
+        const isActive = skill.id === activeId;
+        const row = document.createElement('div');
+        row.className = 'recent-item';
+        if (isActive) row.style.borderColor = 'var(--navy)';
+        const info = document.createElement('div');
+        info.style.flex = '1';
+        const title = document.createElement('div');
+        title.className = 'recent-title';
+        title.textContent = isActive ? `✓ ${skill.name} (Active)` : skill.name;
+        const desc = document.createElement('div');
+        desc.className = 'recent-meta';
+        desc.textContent = skill.description || skill.sourceUrl || 'Imported SKILL.md';
+        info.append(title, desc);
+        info.onclick = () => {
+          setActiveSkillId(isActive ? '' : skill.id);
+          updateStatusPill();
+          renderSavedSkillsList();
+        };
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'link-btn';
+        del.textContent = '✕';
+        del.onclick = (e) => {
+          e.stopPropagation();
+          saveImportedSkills(getImportedSkills().filter((s) => s.id !== skill.id));
+          if (getActiveSkillId() === skill.id) setActiveSkillId('');
+          updateStatusPill();
+          renderSavedSkillsList();
+        };
+        row.append(info, del);
+        container.appendChild(row);
+      });
+    };
+
+    const renderGithubCatalog = (items) => {
+      const container = el('githubSkillsCatalogList');
+      const q = (el('skillsFilterInput').value || '').trim().toLowerCase();
+      container.innerHTML = '';
+      const filtered = items.filter((it) =>
+        !q || it.name.toLowerCase().includes(q) || it.path.toLowerCase().includes(q) || (it.description || '').toLowerCase().includes(q)
+      );
+      if (!filtered.length) {
+        container.innerHTML = '<p class="muted-small">No matching skills found.</p>';
+        return;
+      }
+      filtered.slice(0, 30).forEach((entry) => {
+        const row = document.createElement('div');
+        row.className = 'recent-item';
+        const info = document.createElement('div');
+        info.style.flex = '1';
+        const title = document.createElement('div');
+        title.className = 'recent-title';
+        title.textContent = `${entry.name} (${entry.category})`;
+        const desc = document.createElement('div');
+        desc.className = 'recent-meta';
+        desc.textContent = entry.description || entry.path;
+        info.append(title, desc);
+
+        const useBtn = document.createElement('button');
+        useBtn.type = 'button';
+        useBtn.className = 'chip-btn';
+        useBtn.textContent = 'Use';
+        useBtn.onclick = async () => {
+          useBtn.disabled = true;
+          useBtn.textContent = '…';
+          try {
+            const resp = await fetch(entry.rawUrl);
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            const md = await resp.text();
+            installSkillAndActivate(parseSkillMarkdown(md, entry.name, entry.rawUrl, entry.id));
+          } catch (err) {
+            showToast(err.message || 'Failed to download skill.');
+          } finally {
+            useBtn.disabled = false;
+            useBtn.textContent = 'Use';
+          }
+        };
+        row.append(info, useBtn);
+        container.appendChild(row);
+      });
+    };
+
+    el('playbookSelect').onchange = () => {
+      setActiveSkillId('');
+      saveWorkspacePrefs();
+      renderSavedSkillsList();
+    };
+
+    const openSkillsModal = () => {
+      renderSavedSkillsList();
+      el('skillsModalBackdrop').classList.remove('hidden');
+    };
+    el('openSkillsBtn').onclick = openSkillsModal;
+    el('sidebarOpenSkillsBtn').onclick = openSkillsModal;
+    el('closeSkillsBtn').onclick = () => el('skillsModalBackdrop').classList.add('hidden');
+    el('doneSkillsBtn').onclick = () => el('skillsModalBackdrop').classList.add('hidden');
+
+    el('deactivateCustomSkillBtn').onclick = () => {
+      setActiveSkillId('');
+      updateStatusPill();
+      renderSavedSkillsList();
+      showToast('Switched back to built-in playbook.');
+    };
+
+    el('skillsFilterInput').oninput = () => renderGithubCatalog(cachedGithubCatalog);
+
+    el('fetchGithubSkillsBtn').onclick = async () => {
+      const btn = el('fetchGithubSkillsBtn');
+      const repoSlug = (el('githubSkillsRepoInput').value || 'davendra/uk-legal-skills').trim().replace(/^\/+|\/+$/g, '');
+      btn.disabled = true;
+      btn.textContent = 'Loading…';
+      try {
+        let catalog = [];
+        const regResp = await fetch(`https://raw.githubusercontent.com/${repoSlug}/main/registry/skill-registry.json`).catch(() => null);
+        if (regResp && regResp.ok) {
+          const reg = await regResp.json().catch(() => null);
+          const buckets = [
+            ...(Array.isArray(reg) ? reg.map((x) => ({ ...x, _cat: 'Skill' })) : []),
+            ...((reg?.skills || []).map((x) => ({ ...x, _cat: 'Skill' }))),
+            ...((reg?.commands || []).map((x) => ({ ...x, _cat: 'Command' }))),
+            ...((reg?.agents || []).map((x) => ({ ...x, _cat: 'Agent' }))),
+            ...((reg?.entries || []).map((x) => ({ ...x, _cat: 'Skill' })))
+          ];
+          catalog = buckets.map((obj) => {
+            const p = String(obj.path || obj.file || obj.skillPath || '').trim().replace(/^\/+/, '');
+            const slug = String(obj.id || obj.slug || obj.command || obj.name || '').replace(/^\/legal\s+/, '').trim();
+            const resolvedPath = p.toLowerCase().endsWith('.md') ? p : (slug ? `skills/${slug}/SKILL.md` : '');
+            if (!resolvedPath) return null;
+            return {
+              id: `gh:${repoSlug}:${resolvedPath}`,
+              name: obj.title || obj.name || formatSkillTitle(slug || resolvedPath),
+              category: obj.category || obj._cat,
+              path: resolvedPath,
+              rawUrl: `https://raw.githubusercontent.com/${repoSlug}/main/${resolvedPath}`,
+              description: obj.description || obj.summary || ''
+            };
+          }).filter(Boolean);
+        }
+        if (catalog.length < 3) {
+          const treeResp = await fetch(`https://api.github.com/repos/${repoSlug}/git/trees/main?recursive=1`);
+          const treeJson = await treeResp.json().catch(() => ({}));
+          if (!treeResp.ok) throw new Error(treeJson?.message || `HTTP ${treeResp.status}`);
+          catalog = (treeJson.tree || [])
+            .filter((n) => n.type === 'blob' && /\.md$/i.test(n.path || ''))
+            .map((n) => {
+              const p = n.path;
+              let cat = '';
+              if (/^skills\/.*\/SKILL\.md$/i.test(p)) cat = 'Skill';
+              else if (/^(?:\.claude\/)?commands\//i.test(p)) cat = 'Command';
+              else if (/^agents\//i.test(p)) cat = 'Agent';
+              else if (/^legal\/SKILL\.md$/i.test(p)) cat = 'Router';
+              else return null;
+              const rawName = /\/SKILL\.md$/i.test(p) ? p.replace(/\/SKILL\.md$/i, '').split('/').pop() : p.split('/').pop().replace(/\.md$/i, '');
+              return {
+                id: `gh:${repoSlug}:${p}`,
+                name: formatSkillTitle(rawName),
+                category: cat,
+                path: p,
+                rawUrl: `https://raw.githubusercontent.com/${repoSlug}/main/${p}`,
+                description: `/legal ${rawName.toLowerCase()} (${cat})`
+              };
+            })
+            .filter(Boolean);
+        }
+        cachedGithubCatalog = catalog;
+        el('skillsFilterInput').classList.remove('hidden');
+        renderGithubCatalog(catalog);
+        showToast(`Loaded ${catalog.length} plugins from ${repoSlug}.`);
+      } catch (err) {
+        showToast(err.message || 'Failed to load GitHub skills.');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Fetch Skills';
+      }
+    };
+
+    el('importSkillUrlBtn').onclick = async () => {
+      const rawUrl = normalizeGitHubRawUrl(el('customSkillUrlInput').value);
+      if (!isSafeHttpUrl(rawUrl)) {
+        showToast('Enter a valid https:// GitHub or raw markdown URL.');
+        return;
+      }
+      const btn = el('importSkillUrlBtn');
+      btn.disabled = true;
+      try {
+        const resp = await fetch(rawUrl);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const md = await resp.text();
+        const fallback = formatSkillTitle(rawUrl.split('/').filter(Boolean).pop()?.replace(/\.md$/i, '') || 'Custom Skill');
+        installSkillAndActivate(parseSkillMarkdown(md, fallback, rawUrl));
+        el('customSkillUrlInput').value = '';
+      } catch (err) {
+        showToast(err.message || 'Failed to import URL.');
+      } finally {
+        btn.disabled = false;
+      }
+    };
+
+    el('importSkillFileBtn').onclick = () => el('importSkillFileInput').click();
+    el('importSkillFileInput').onchange = async (ev) => {
+      const file = ev.target.files?.[0];
+      ev.target.value = '';
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const fallback = formatSkillTitle(file.name.replace(/\.(md|markdown|txt)$/i, ''));
+        installSkillAndActivate(parseSkillMarkdown(text, fallback, `file:${file.name}`));
+      } catch (err) {
+        showToast(err.message || 'Unable to read markdown file.');
+      }
+    };
+
+    el('loadDocBtn').onclick = () => el('loadDocFileInput').click();
+    el('loadDocFileInput').onchange = async (ev) => {
+      const file = ev.target.files?.[0];
+      ev.target.value = '';
+      if (!file) return;
+      try {
+        const text = (await file.text()).trim();
+        if (!text) {
+          showToast('Selected document is empty.');
+          return;
+        }
+        el('queryInput').value = text.slice(0, 24000);
+        showToast(`Loaded ${file.name} into query box.`);
+      } catch {
+        showToast('Unable to read document file.');
+      }
     };
   });
 })();

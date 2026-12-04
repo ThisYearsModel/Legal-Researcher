@@ -2,6 +2,10 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.example.ai.LegalSystemInstructions
+import com.example.ai.OpenAiCompatibleRestClient
+import com.example.ai.UkLegalSkillsClient
+import com.example.ai.optCleanString
 import com.example.data.FederatedAtomSearchClient
 import com.example.data.ResearchResultSerializer
 import com.example.model.AnalysisSection
@@ -9,17 +13,21 @@ import com.example.model.CommentarySource
 import com.example.model.GroundingSource
 import com.example.model.IssueFraming
 import com.example.model.JurisdictionScope
+import com.example.model.LegalPlaybook
 import com.example.model.LegalResearchResult
 import com.example.model.ResearchMode
 import com.example.model.SourceToggles
 import com.example.model.StatuteAuthority
 import com.example.model.WorkspaceConfig
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.IOException
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -126,5 +134,180 @@ class ExampleRobolectricTest {
         assertTrue(restored.config.deepAnalysisPro)
         assertEquals(3, restored.tnaFeedHitsCount)
         assertEquals(2, restored.legislationFeedHitsCount)
+    }
+
+    @Test
+    fun `optCleanString returns fallback instead of literal null string`() {
+        val json = JSONObject("""{"content":null,"title":"Felthouse v Bindley"}""")
+        assertEquals("", json.optCleanString("content"))
+        assertEquals("fallback", json.optCleanString("content", "fallback"))
+        assertEquals("Felthouse v Bindley", json.optCleanString("title"))
+    }
+
+    @Test
+    fun `extractChatCompletionJson handles null content with reasoning JSON fallback`() {
+        val client = OpenAiCompatibleRestClient()
+        val body = """
+            {
+              "model": "qwen/qwen3-next:free",
+              "choices": [{
+                "message": {
+                  "content": null,
+                  "reasoning": "Analysing issue... {\"executiveSummary\":\"Silence is not acceptance.\"}"
+                }
+              }]
+            }
+        """.trimIndent()
+        val (jsonText, routedModel) = client.extractChatCompletionJson(
+            httpCode = 200,
+            body = body,
+            endpoint = "https://openrouter.ai/api/v1/chat/completions",
+            isAnthropic = false
+        )
+        assertEquals("qwen/qwen3-next:free", routedModel)
+        assertEquals("Silence is not acceptance.", JSONObject(jsonText).optCleanString("executiveSummary"))
+    }
+
+    @Test
+    fun `extractChatCompletionJson throws descriptive error instead of returning null string`() {
+        val client = OpenAiCompatibleRestClient()
+        val body = """{"choices":[{"message":{"content":null}}]}"""
+        try {
+            client.extractChatCompletionJson(
+                httpCode = 200,
+                body = body,
+                endpoint = "https://openrouter.ai/api/v1/chat/completions",
+                isAnthropic = false
+            )
+            fail("Expected IOException when content and reasoning are both null")
+        } catch (expected: IOException) {
+            assertTrue(expected.message.orEmpty().contains("empty or non-JSON", ignoreCase = true))
+        }
+    }
+
+    @Test
+    fun `extractChatCompletionJson detects inline error object on HTTP 200`() {
+        val client = OpenAiCompatibleRestClient()
+        val body = """{"error":{"code":429,"message":"Rate limit exceeded for free model"}}"""
+        try {
+            client.extractChatCompletionJson(
+                httpCode = 200,
+                body = body,
+                endpoint = "https://openrouter.ai/api/v1/chat/completions",
+                isAnthropic = false
+            )
+            fail("Expected IOException for inline error payload")
+        } catch (expected: IOException) {
+            assertTrue(expected.message.orEmpty().contains("429"))
+            assertTrue(expected.message.orEmpty().contains("Rate limit exceeded"))
+        }
+    }
+
+    @Test
+    fun `normalizeGitHubRawUrl converts blob URLs to raw githubusercontent`() {
+        val client = UkLegalSkillsClient()
+        val input = "https://github.com/davendra/uk-legal-skills/blob/main/skills/contract-review/SKILL.md"
+        val expected = "https://raw.githubusercontent.com/davendra/uk-legal-skills/main/skills/contract-review/SKILL.md"
+        assertEquals(expected, client.normalizeGitHubRawUrl(input))
+    }
+
+    @Test
+    fun `parseSkillMarkdown extracts YAML frontmatter and body`() {
+        val client = UkLegalSkillsClient()
+        val md = """
+            ---
+            name: "First Read Audit"
+            description: "Rapid UK contract triage with SIGN/NEGOTIATE/WALK"
+            ---
+            # First Read Workflow
+            1. Check governing law (England & Wales).
+            2. Inspect UCTA 1977 caps.
+        """.trimIndent()
+
+        val skill = client.parseSkillMarkdown(
+            rawMarkdown = md,
+            fallbackName = "Fallback",
+            sourceUrl = "https://example.com/SKILL.md"
+        )
+        assertEquals("First Read Audit", skill.name)
+        assertEquals("Rapid UK contract triage with SIGN/NEGOTIATE/WALK", skill.description)
+        assertTrue(skill.markdownBody.contains("Check governing law (England & Wales)."))
+        assertTrue(!skill.markdownBody.contains("frontmatter"))
+    }
+
+    @Test
+    fun `parseCatalogFromTreeJson filters skills commands and agents`() {
+        val client = UkLegalSkillsClient()
+        val treeJson = """
+            {
+              "tree": [
+                {"type": "blob", "path": "README.md"},
+                {"type": "blob", "path": "agents/uk-employment-counsel.md"},
+                {"type": "blob", "path": "skills/uk-gdpr-audit/SKILL.md"},
+                {"type": "blob", "path": "commands/first-read.md"},
+                {"type": "tree", "path": "skills/uk-gdpr-audit"}
+              ]
+            }
+        """.trimIndent()
+
+        val catalog = client.parseCatalogFromTreeJson(treeJson)
+        assertEquals(3, catalog.size)
+        assertEquals("Skill", catalog[0].category)
+        assertEquals("Uk Gdpr Audit", catalog[0].name)
+        assertEquals("Command", catalog[1].category)
+        assertEquals("Agent", catalog[2].category)
+    }
+
+    @Test
+    fun `buildSpecialistLensBlock strips fenced code blocks and caps skill instructions`() {
+        val longSkill = "Analyse liability clauses under UCTA 1977.\n```bash\nmcp run tool\n```\n" + "x".repeat(5_000)
+        val config = WorkspaceConfig(
+            activeSkillId = "skill:custom",
+            activeSkillName = "Contract Audit",
+            activeSkillInstructions = longSkill
+        )
+        val block = LegalSystemInstructions.buildSpecialistLensBlock(config, maxCustomChars = 500)
+        assertTrue(block.contains("ACTIVE SPECIALIST CLAUDE SKILL (Contract Audit)"))
+        assertTrue(!block.contains("mcp run tool"))
+        assertTrue(block.length < 900)
+
+        val playbookBlock = LegalSystemInstructions.buildSpecialistLensBlock(
+            WorkspaceConfig(playbook = LegalPlaybook.CONTRACT_FIRST_READ)
+        )
+        assertTrue(playbookBlock.contains("CONTRACT FIRST-READ TRIAGE"))
+        assertTrue(playbookBlock.contains("**SIGN**, **NEGOTIATE**, or **WALK**"))
+    }
+
+    @Test
+    fun `serializer preserves playbook and active skill metadata across roundtrip`() {
+        val original = LegalResearchResult(
+            query = "SaaS cap review",
+            config = WorkspaceConfig(
+                researchMode = ResearchMode.PRACTITIONER,
+                jurisdictionScope = JurisdictionScope.EW_STRICT,
+                sourceToggles = SourceToggles(),
+                playbook = LegalPlaybook.UK_GDPR_AUDIT,
+                activeSkillId = "gh:davendra/uk-legal-skills:skills/gdpr/SKILL.md",
+                activeSkillName = "UK GDPR Audit"
+            ),
+            framing = IssueFraming(emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList()),
+            executiveSummary = "Summary",
+            analysisFrameworkLabel = "UK GDPR Audit",
+            analysisSections = emptyList(),
+            proceduralAndLimitationNotes = "",
+            cases = emptyList(),
+            statutes = emptyList(),
+            commentary = emptyList(),
+            oscolaFootnotes = emptyList(),
+            tableOfCases = emptyList(),
+            tableOfLegislation = emptyList(),
+            webSearchQueriesExecuted = emptyList(),
+            groundingSources = emptyList(),
+            modelUsed = "BYOK"
+        )
+        val restored = ResearchResultSerializer.fromJson(ResearchResultSerializer.toJson(original), cachedAtMillis = 999L)
+        assertEquals(LegalPlaybook.UK_GDPR_AUDIT, restored.config.playbook)
+        assertEquals("gh:davendra/uk-legal-skills:skills/gdpr/SKILL.md", restored.config.activeSkillId)
+        assertEquals("UK GDPR Audit", restored.config.activeSkillName)
     }
 }

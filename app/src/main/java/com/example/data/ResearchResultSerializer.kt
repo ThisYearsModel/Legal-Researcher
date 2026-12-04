@@ -1,5 +1,6 @@
 package com.example.data
 
+import com.example.ai.optCleanString
 import com.example.model.AnalysisSection
 import com.example.model.AuthorityCurrencyStatus
 import com.example.model.CaseAuthority
@@ -7,6 +8,7 @@ import com.example.model.CommentarySource
 import com.example.model.GroundingSource
 import com.example.model.IssueFraming
 import com.example.model.JurisdictionScope
+import com.example.model.LegalPlaybook
 import com.example.model.LegalResearchResult
 import com.example.model.ResearchMode
 import com.example.model.SourceToggles
@@ -27,6 +29,9 @@ object ResearchResultSerializer {
                 put("bailiiAndTna", result.config.sourceToggles.bailiiAndTna)
                 put("legislationGovUk", result.config.sourceToggles.legislationGovUk)
                 put("openAccessCommentary", result.config.sourceToggles.openAccessCommentary)
+                put("playbook", result.config.playbook.name)
+                put("activeSkillId", result.config.activeSkillId)
+                put("activeSkillName", result.config.activeSkillName)
             })
             put("framing", JSONObject().apply {
                 put("chronologicalMaterialFacts", JSONArray(result.framing.chronologicalMaterialFacts))
@@ -129,7 +134,10 @@ object ResearchResultSerializer {
                 legislationGovUk = cfgObj.optBoolean("legislationGovUk", true),
                 openAccessCommentary = cfgObj.optBoolean("openAccessCommentary", true)
             ),
-            deepAnalysisPro = cfgObj.optBoolean("deepAnalysisPro", false)
+            deepAnalysisPro = cfgObj.optBoolean("deepAnalysisPro", false),
+            playbook = LegalPlaybook.fromStored(cfgObj.optCleanString("playbook")),
+            activeSkillId = cfgObj.optCleanString("activeSkillId"),
+            activeSkillName = cfgObj.optCleanString("activeSkillName")
         )
 
         val fObj = root.optJSONObject("framing") ?: JSONObject()

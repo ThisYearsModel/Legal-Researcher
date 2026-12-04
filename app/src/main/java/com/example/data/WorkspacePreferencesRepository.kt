@@ -7,14 +7,19 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.ai.optCleanString
 import com.example.model.AiEngineProvider
 import com.example.model.ByokSettings
+import com.example.model.ImportedLegalSkill
 import com.example.model.JurisdictionScope
+import com.example.model.LegalPlaybook
 import com.example.model.ResearchMode
 import com.example.model.SourceToggles
 import com.example.model.WorkspaceConfig
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val Context.workspaceDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "ew_legal_workspace_prefs"
@@ -29,12 +34,19 @@ class WorkspacePreferencesRepository(private val context: Context) {
         val SOURCE_LEGISLATION = booleanPreferencesKey("source_legislation")
         val SOURCE_COMMENTARY = booleanPreferencesKey("source_commentary")
         val DEEP_ANALYSIS_PRO = booleanPreferencesKey("deep_analysis_pro")
+        val LEGAL_PLAYBOOK = stringPreferencesKey("legal_playbook")
+        val ACTIVE_CUSTOM_SKILL_ID = stringPreferencesKey("active_custom_skill_id")
+        val IMPORTED_SKILLS_JSON = stringPreferencesKey("imported_skills_json")
         val AI_PROVIDER = stringPreferencesKey("ai_engine_provider")
         val BYOK_API_KEY = stringPreferencesKey("byok_api_key")
         val CORS_PROXY_URL = stringPreferencesKey("cors_proxy_url")
         val OPENAI_BASE_URL = stringPreferencesKey("openai_base_url")
         val OPENAI_MODEL = stringPreferencesKey("openai_model")
         val OPENAI_API_KEY = stringPreferencesKey("openai_api_key")
+    }
+
+    val importedSkills: Flow<List<ImportedLegalSkill>> = context.workspaceDataStore.data.map { prefs ->
+        parseImportedSkillsJson(prefs[Keys.IMPORTED_SKILLS_JSON].orEmpty())
     }
 
     val workspaceConfig: Flow<WorkspaceConfig> = context.workspaceDataStore.data.map { prefs ->
@@ -52,11 +64,20 @@ class WorkspacePreferencesRepository(private val context: Context) {
             openAccessCommentary = prefs[Keys.SOURCE_COMMENTARY] ?: true
         )
 
+        val playbook = LegalPlaybook.fromStored(prefs[Keys.LEGAL_PLAYBOOK])
+        val skills = parseImportedSkillsJson(prefs[Keys.IMPORTED_SKILLS_JSON].orEmpty())
+        val activeSkillId = prefs[Keys.ACTIVE_CUSTOM_SKILL_ID].orEmpty()
+        val activeSkill = skills.firstOrNull { it.id == activeSkillId }
+
         WorkspaceConfig(
             researchMode = mode,
             jurisdictionScope = scope,
             sourceToggles = toggles,
-            deepAnalysisPro = prefs[Keys.DEEP_ANALYSIS_PRO] ?: false
+            deepAnalysisPro = prefs[Keys.DEEP_ANALYSIS_PRO] ?: false,
+            playbook = playbook,
+            activeSkillId = activeSkill?.id.orEmpty(),
+            activeSkillName = activeSkill?.name.orEmpty(),
+            activeSkillInstructions = activeSkill?.markdownBody.orEmpty()
         )
     }
 
@@ -109,6 +130,40 @@ class WorkspacePreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setPlaybook(playbook: LegalPlaybook) {
+        context.workspaceDataStore.edit { prefs ->
+            prefs[Keys.LEGAL_PLAYBOOK] = playbook.name
+            prefs[Keys.ACTIVE_CUSTOM_SKILL_ID] = ""
+        }
+    }
+
+    suspend fun setActiveCustomSkill(skillId: String) {
+        context.workspaceDataStore.edit { prefs ->
+            prefs[Keys.ACTIVE_CUSTOM_SKILL_ID] = skillId
+        }
+    }
+
+    suspend fun upsertAndActivateSkill(skill: ImportedLegalSkill) {
+        context.workspaceDataStore.edit { prefs ->
+            val current = parseImportedSkillsJson(prefs[Keys.IMPORTED_SKILLS_JSON].orEmpty())
+                .filterNot { it.id == skill.id }
+            val updated = listOf(skill) + current
+            prefs[Keys.IMPORTED_SKILLS_JSON] = serializeImportedSkillsJson(updated.take(40))
+            prefs[Keys.ACTIVE_CUSTOM_SKILL_ID] = skill.id
+        }
+    }
+
+    suspend fun deleteImportedSkill(skillId: String) {
+        context.workspaceDataStore.edit { prefs ->
+            val current = parseImportedSkillsJson(prefs[Keys.IMPORTED_SKILLS_JSON].orEmpty())
+                .filterNot { it.id == skillId }
+            prefs[Keys.IMPORTED_SKILLS_JSON] = serializeImportedSkillsJson(current)
+            if (prefs[Keys.ACTIVE_CUSTOM_SKILL_ID] == skillId) {
+                prefs[Keys.ACTIVE_CUSTOM_SKILL_ID] = ""
+            }
+        }
+    }
+
     suspend fun saveByokSettings(settings: ByokSettings) {
         context.workspaceDataStore.edit { prefs ->
             prefs[Keys.AI_PROVIDER] = settings.provider.name
@@ -118,5 +173,42 @@ class WorkspacePreferencesRepository(private val context: Context) {
             prefs[Keys.OPENAI_MODEL] = settings.openAiModel.trim()
             prefs[Keys.OPENAI_API_KEY] = settings.openAiApiKey.trim()
         }
+    }
+
+    private fun parseImportedSkillsJson(raw: String): List<ImportedLegalSkill> {
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+                val id = obj.optCleanString("id").trim()
+                val name = obj.optCleanString("name").trim()
+                val body = obj.optCleanString("markdownBody").trim()
+                if (id.isBlank() || name.isBlank() || body.isBlank()) return@mapNotNull null
+                ImportedLegalSkill(
+                    id = id,
+                    name = name,
+                    description = obj.optCleanString("description").trim(),
+                    sourceUrl = obj.optCleanString("sourceUrl").trim(),
+                    markdownBody = body
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun serializeImportedSkillsJson(skills: List<ImportedLegalSkill>): String {
+        val arr = JSONArray()
+        skills.forEach { s ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", s.id)
+                    put("name", s.name)
+                    put("description", s.description)
+                    put("sourceUrl", s.sourceUrl)
+                    put("markdownBody", s.markdownBody)
+                }
+            )
+        }
+        return arr.toString()
     }
 }

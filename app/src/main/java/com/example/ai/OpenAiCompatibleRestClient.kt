@@ -9,6 +9,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -51,6 +52,14 @@ class OpenAiCompatibleRestClient {
             )
         }
 
+        val isOpenRouter = baseUrl.contains("openrouter.ai", ignoreCase = true)
+        val isGroq = baseUrl.contains("groq.com", ignoreCase = true)
+        val openAiMaxTokens = when {
+            isGroq -> 3200
+            isOpenRouter -> 6000
+            else -> 4096
+        }
+
         fun executeCall(targetModel: String, includeResponseFormat: Boolean): Pair<Int, String> {
             val trimmedKey = apiKey.trim()
             val reqBuilder = Request.Builder().header("Content-Type", "application/json")
@@ -78,10 +87,14 @@ class OpenAiCompatibleRestClient {
                 if (trimmedKey.isNotEmpty()) {
                     reqBuilder.header("Authorization", "Bearer $trimmedKey")
                 }
+                if (isOpenRouter) {
+                    reqBuilder.header("HTTP-Referer", "https://ewlegal.app")
+                    reqBuilder.header("X-Title", "EW Legal Research")
+                }
                 JSONObject().apply {
                     put("model", targetModel)
                     put("temperature", 0.2)
-                    put("max_tokens", 3200)
+                    put("max_tokens", openAiMaxTokens)
                     put(
                         "messages",
                         JSONArray().apply {
@@ -139,53 +152,102 @@ class OpenAiCompatibleRestClient {
             }
         }
 
-        if (code !in 200..299) {
-            val apiMsg = runCatching {
-                JSONObject(rawBody).optJSONObject("error")?.optString("message").orEmpty()
-            }.getOrDefault("")
-            val detail = apiMsg.ifBlank {
-                rawBody.take(240).ifBlank { "HTTP $code from $endpoint" }
+        val (extractedJson, routedModelName) = try {
+            extractChatCompletionJson(
+                httpCode = code,
+                body = rawBody,
+                endpoint = endpoint,
+                isAnthropic = isAnthropic
+            )
+        } catch (firstErr: IOException) {
+            val retryableStatus = code !in setOf(401, 402, 403, 413, 429)
+            if (activeModel.equals("openrouter/free", ignoreCase = true) && retryableStatus) {
+                Log.w(TAG, "openrouter/free attempt returned unusable output (${firstErr.message}); retrying once with plain JSON prompt")
+                val retry = executeCall(activeModel, includeResponseFormat = false)
+                extractChatCompletionJson(
+                    httpCode = retry.first,
+                    body = retry.second,
+                    endpoint = endpoint,
+                    isAnthropic = isAnthropic
+                )
+            } else {
+                throw firstErr
             }
-            if (code == 413 || detail.contains("tokens per minute", ignoreCase = true) || detail.contains("TPM", ignoreCase = true)) {
-                throw IOException("Provider token-per-minute limit reached ($code): $detail. Consider switching to OpenAI (ChatGPT), OpenRouter, Mistral, or Anthropic Claude in Settings.")
-            }
-            throw IOException("API error ($code): $detail")
         }
 
-        val root = JSONObject(rawBody)
-        val content = if (isAnthropic) {
+        val prefix = when {
+            isAnthropic -> "Claude"
+            isOpenRouter -> "OpenRouter"
+            else -> "OpenAI-Compat"
+        }
+        val displayModel = routedModelName ?: activeModel
+        OpenAiCompatResponse(
+            jsonText = extractedJson,
+            modelUsed = "$prefix · $displayModel"
+        )
+    }
+
+    internal fun parseJsonObjectSafe(raw: String): JSONObject? {
+        if (raw.isBlank()) return null
+        return runCatching { JSONTokener(raw).nextValue() as? JSONObject }.getOrNull()
+    }
+
+    internal fun extractChatCompletionJson(
+        httpCode: Int,
+        body: String,
+        endpoint: String,
+        isAnthropic: Boolean
+    ): Pair<String, String?> {
+        val root = parseJsonObjectSafe(body)
+            ?: throw IOException("AI server returned an invalid response (HTTP $httpCode).")
+
+        val inlineErr = root.optJSONObject("error")
+        if (inlineErr != null) {
+            val msg = inlineErr.optCleanString("message").ifBlank {
+                inlineErr.toString().take(240)
+            }
+            val errCode = inlineErr.optInt("code", httpCode)
+            if (errCode == 413 || msg.contains("tokens per minute", ignoreCase = true) || msg.contains("TPM", ignoreCase = true)) {
+                throw IOException("Provider token-per-minute limit reached ($errCode): $msg. Consider switching to OpenAI (ChatGPT), OpenRouter, Mistral, or Anthropic Claude in Settings.")
+            }
+            throw IOException("API error ($errCode): $msg")
+        }
+
+        if (httpCode !in 200..299) {
+            val detail = body.take(240).ifBlank { "HTTP $httpCode from $endpoint" }
+            throw IOException("API error ($httpCode): $detail")
+        }
+
+        val resolvedModel = root.optCleanString("model").takeIf { it.isNotBlank() }
+        val text = if (isAnthropic) {
             val blocks = root.optJSONArray("content")
             buildString {
                 if (blocks != null) {
                     for (i in 0 until blocks.length()) {
-                        val text = blocks.optJSONObject(i)?.optString("text").orEmpty()
-                        if (text.isNotEmpty()) append(text)
+                        val t = blocks.optJSONObject(i)?.optCleanString("text").orEmpty()
+                        if (t.isNotEmpty()) append(t)
                     }
                 }
             }
         } else {
-            root.optJSONArray("choices")
-                ?.optJSONObject(0)
-                ?.optJSONObject("message")
-                ?.optString("content")
-                .orEmpty()
+            val choice0 = root.optJSONArray("choices")?.optJSONObject(0)
+            val msg = choice0?.optJSONObject("message")
+            val primary = msg?.optCleanString("content").orEmpty()
+            if (primary.isNotBlank()) {
+                primary
+            } else {
+                msg?.optCleanString("reasoning").orEmpty()
+                    .ifBlank { msg?.optCleanString("reasoning_content").orEmpty() }
+            }
         }
 
-        if (content.isBlank()) {
-            throw IOException("AI server returned an empty response.")
+        val jsonCandidate = extractJsonObjectString(text)
+        if (parseJsonObjectSafe(jsonCandidate) == null) {
+            throw IOException(
+                "Selected model returned empty or non-JSON text instead of structured JSON. Try again or tap 'Load Live Models' to pick a specific model."
+            )
         }
-
-        val extractedJson = extractJsonObjectString(content)
-        val prefix = if (isAnthropic) "Claude" else "OpenAI-Compat"
-        val modelLabel = if (activeModel == cleanModel) {
-            "$prefix · $activeModel"
-        } else {
-            "$prefix · $activeModel (Auto)"
-        }
-        OpenAiCompatResponse(
-            jsonText = extractedJson,
-            modelUsed = modelLabel
-        )
+        return jsonCandidate to resolvedModel
     }
 
     suspend fun fetchAvailableModels(
@@ -215,14 +277,15 @@ class OpenAiCompatibleRestClient {
             response.code to response.body?.string().orEmpty()
         }
         if (code !in 200..299) {
-            val apiMsg = runCatching {
-                JSONObject(rawBody).optJSONObject("error")?.optString("message").orEmpty()
-            }.getOrDefault("")
+            val apiMsg = parseJsonObjectSafe(rawBody)
+                ?.optJSONObject("error")
+                ?.optCleanString("message")
+                .orEmpty()
             throw IOException(apiMsg.ifBlank { "HTTP $code from $modelsEndpoint" })
         }
-        val data = JSONObject(rawBody).optJSONArray("data") ?: return emptyList()
+        val data = parseJsonObjectSafe(rawBody)?.optJSONArray("data") ?: return emptyList()
         val rawIds = (0 until data.length()).mapNotNull { i ->
-            data.optJSONObject(i)?.optString("id")?.trim()?.takeIf { it.isNotBlank() }
+            data.optJSONObject(i)?.optCleanString("id")?.trim()?.takeIf { it.isNotBlank() }
         }
         return filterAndRankChatModels(rawIds)
     }
@@ -239,16 +302,17 @@ class OpenAiCompatibleRestClient {
         return filtered.sortedBy { id ->
             val lower = id.lowercase()
             when {
-                "gpt-4.1-mini" in lower || "gpt-5-mini" in lower || "gpt-4o-mini" in lower -> 0
-                "claude-sonnet" in lower -> 0
-                "mistral-small" in lower -> 0
-                "gpt-oss-120b" in lower -> 0
-                "claude-haiku" in lower || "gpt-4.1" in lower -> 1
-                "qwen" in lower -> 1
-                "llama-4" in lower || "llama-3.3" in lower -> 2
-                "gpt-oss-20b" in lower -> 3
-                "llama" in lower -> 4
-                "deepseek" in lower || "gemma" in lower || "mistral" in lower -> 5
+                lower == "openrouter/free" || lower.endsWith(":free") -> 0
+                "gpt-4.1-mini" in lower || "gpt-5-mini" in lower || "gpt-4o-mini" in lower -> 1
+                "claude-sonnet" in lower -> 1
+                "mistral-small" in lower -> 1
+                "gpt-oss-120b" in lower -> 1
+                "claude-haiku" in lower || "gpt-4.1" in lower -> 2
+                "qwen" in lower -> 2
+                "llama-4" in lower || "llama-3.3" in lower -> 3
+                "gpt-oss-20b" in lower -> 4
+                "llama" in lower -> 5
+                "deepseek" in lower || "gemma" in lower || "mistral" in lower -> 6
                 else -> 10
             }
         }
@@ -317,3 +381,6 @@ class OpenAiCompatibleRestClient {
         }
     }
 }
+
+internal fun JSONObject.optCleanString(key: String, fallback: String = ""): String =
+    if (isNull(key)) fallback else optString(key, fallback)

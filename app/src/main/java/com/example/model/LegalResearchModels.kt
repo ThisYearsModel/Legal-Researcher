@@ -44,12 +44,82 @@ data class SourceToggles(
         get() = bailiiAndTna || legislationGovUk || openAccessCommentary
 }
 
+enum class LegalPlaybook(
+    val displayName: String,
+    val shortLabel: String,
+    val subtitle: String,
+    val promptDirective: String
+) {
+    GENERAL_RESEARCH(
+        displayName = "General Research & Authorities",
+        shortLabel = "General Research",
+        subtitle = "Full doctrinal lineage, stare decisis ranking & OSCOLA pack",
+        promptDirective = ""
+    ),
+    CONTRACT_FIRST_READ(
+        displayName = "Contract First-Read (SIGN / NEGOTIATE / WALK)",
+        shortLabel = "First-Read Triage",
+        subtitle = "Senior Counsel verdict, likelihood × severity risk matrix & negotiation priorities",
+        promptDirective = "SPECIALIST PLAYBOOK — CONTRACT FIRST-READ TRIAGE: Deliver a clear Senior Counsel verdict (**SIGN**, **NEGOTIATE**, or **WALK**) in executiveSummary with a structured Likelihood × Severity risk matrix in analysisSections. Audit uncapped indemnities, limitation of liability (UCTA 1977 / CRA 2015), liquidated damages vs penalty clauses (*Makdessi*), auto-renewal, IP assignment, and termination traps."
+    ),
+    CLAUSE_REDLINE(
+        displayName = "Clause Redline & Counter-Proposals",
+        shortLabel = "Clause Redline",
+        subtitle = "Flags risky clauses, explains E&W exposure & drafts balanced fallback wording",
+        promptDirective = "SPECIALIST PLAYBOOK — CLAUSE REDLINE & MARKUP: Identify every onerous or ambiguous clause, quote the problematic trigger briefly, explain the English & Welsh statutory/common-law exposure, and provide concrete replacement wording plus a commercial fallback position in analysisSections."
+    ),
+    UK_GDPR_AUDIT(
+        displayName = "UK GDPR & Data Protection Audit",
+        shortLabel = "UK GDPR Audit",
+        subtitle = "Lawful basis, Art 28 processor terms, UK IDTA transfers & ICO enforcement risk",
+        promptDirective = "SPECIALIST PLAYBOOK — UK GDPR & DATA PROTECTION AUDIT: Assess compliance strictly under retained UK GDPR, Data Protection Act 2018, and PECR (as amended). Check Art 6/9 lawful bases, Art 28 mandatory processor terms, international transfers (UK IDTA / Addendum), DSAR timelines, and ICO enforcement guidance."
+    ),
+    IR35_EMPLOYMENT(
+        displayName = "IR35 & Employment Status Check",
+        shortLabel = "IR35 & Employment",
+        subtitle = "ITEPA 2003 Ch 8/10, Ready Mixed Concrete, Autoclenz & PGMOL status tests",
+        promptDirective = "SPECIALIST PLAYBOOK — IR35 & EMPLOYMENT STATUS: Analyse off-payroll working (ITEPA 2003, Pt 2 Ch 8/10) and Employment Rights Act 1996 status using the three-stage *Ready Mixed Concrete* test, personal service/substitution, *PGMOL* mutuality of obligation & control framework, and *Autoclenz* sham-contract substance over form."
+    ),
+    RENTERS_TENANCY(
+        displayName = "Residential Tenancy & Renters' Rights",
+        shortLabel = "Tenancy & Housing",
+        subtitle = "Housing Act 1988/2004, Renters' Rights reforms, deposit rules & Welsh Renting Homes",
+        promptDirective = "SPECIALIST PLAYBOOK — RESIDENTIAL TENANCY & RENTERS' RIGHTS: Examine tenancy security, possession grounds (Housing Act 1988 s 8/s 21 and Renters' Rights reforms, or Renting Homes (Wales) Act 2016 in Welsh focus), tenancy deposit protection (Housing Act 2004, ss 213–215), Tenant Fees Act 2019, and Homes (Fitness for Human Habitation) Act 2018."
+    ),
+    CORPORATE_NDA(
+        displayName = "NDA & Confidentiality Review",
+        shortLabel = "NDA Review",
+        subtitle = "Scope of confidential info, permitted disclosures, duration & restraint of trade",
+        promptDirective = "SPECIALIST PLAYBOOK — NDA & CONFIDENTIALITY REVIEW: Audit definition overreach, standard carve-outs (public domain, prior knowledge, independent development, mandatory legal/regulatory disclosures), whistleblowing protection (ERA 1996, s 43J), duration, equitable breach of confidence (*Coco v AN Clark*), and non-solicitation enforceability (*Tillman v Egon Zehnder*)."
+    );
+
+    companion object {
+        fun fromStored(value: String?): LegalPlaybook =
+            entries.firstOrNull { it.name == value } ?: GENERAL_RESEARCH
+    }
+}
+
+data class ImportedLegalSkill(
+    val id: String,
+    val name: String,
+    val description: String,
+    val sourceUrl: String,
+    val markdownBody: String
+)
+
 data class WorkspaceConfig(
     val researchMode: ResearchMode = ResearchMode.LAW_STUDENT,
     val jurisdictionScope: JurisdictionScope = JurisdictionScope.INCLUDE_PERSUASIVE,
     val sourceToggles: SourceToggles = SourceToggles(),
-    val deepAnalysisPro: Boolean = false
-)
+    val deepAnalysisPro: Boolean = false,
+    val playbook: LegalPlaybook = LegalPlaybook.GENERAL_RESEARCH,
+    val activeSkillId: String = "",
+    val activeSkillName: String = "",
+    val activeSkillInstructions: String = ""
+) {
+    val activeLensLabel: String
+        get() = activeSkillName.takeIf { it.isNotBlank() } ?: playbook.shortLabel
+}
 
 enum class AiEngineProvider(val displayName: String) {
     GEMINI("Google Gemini API"),

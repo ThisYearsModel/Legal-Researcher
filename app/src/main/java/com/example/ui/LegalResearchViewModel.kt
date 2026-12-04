@@ -10,7 +10,9 @@ import com.example.data.LegalResearchDatabase
 import com.example.data.ResearchCacheRepository
 import com.example.data.WorkspacePreferencesRepository
 import com.example.model.ByokSettings
+import com.example.model.ImportedLegalSkill
 import com.example.model.JurisdictionScope
+import com.example.model.LegalPlaybook
 import com.example.model.LegalResearchResult
 import com.example.model.PipelineStage
 import com.example.model.RecentSearchSummary
@@ -62,6 +64,12 @@ class LegalResearchViewModel(application: Application) : AndroidViewModel(applic
         initialValue = emptyList()
     )
 
+    val importedSkills: StateFlow<List<ImportedLegalSkill>> = prefsRepo.importedSkills.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = emptyList()
+    )
+
     private val _queryText = MutableStateFlow("")
     val queryText: StateFlow<String> = _queryText.asStateFlow()
 
@@ -85,6 +93,14 @@ class LegalResearchViewModel(application: Application) : AndroidViewModel(applic
         SampleLegalScenario(
             title = "Welsh Housing Possession (Senedd)",
             prompt = "A private landlord in Cardiff serves a notice to terminate a standard occupation contract without providing a written statement of contract. What are the statutory consequences under the Renting Homes (Wales) Act 2016?"
+        ),
+        SampleLegalScenario(
+            title = "SaaS Contract Liability & Indemnity",
+            prompt = "Review this B2B SaaS clause under English law: 'Supplier's total aggregate liability is capped at £100 including for death or personal injury, whereas Customer grants Supplier an uncapped indemnity for all third-party claims and the 3-year term auto-renews unless terminated 180 days prior.' Give a SIGN/NEGOTIATE/WALK triage verdict and redline alternatives."
+        ),
+        SampleLegalScenario(
+            title = "IR35 Contractor Status",
+            prompt = "A software engineer operates via a personal service company for a UK bank for 18 months: the bank sets daily hours and agile sprints, prohibits delegation without bank veto, and pays a flat day rate with no financial risk of rectifying defective code. Assess off-payroll IR35 status under English law."
         )
     )
 
@@ -122,6 +138,22 @@ class LegalResearchViewModel(application: Application) : AndroidViewModel(applic
 
     fun setDeepAnalysisPro(enabled: Boolean) {
         viewModelScope.launch { prefsRepo.setDeepAnalysisPro(enabled) }
+    }
+
+    fun setPlaybook(playbook: LegalPlaybook) {
+        viewModelScope.launch { prefsRepo.setPlaybook(playbook) }
+    }
+
+    fun activateCustomSkill(skillId: String) {
+        viewModelScope.launch { prefsRepo.setActiveCustomSkill(skillId) }
+    }
+
+    fun installAndActivateSkill(skill: ImportedLegalSkill) {
+        viewModelScope.launch { prefsRepo.upsertAndActivateSkill(skill) }
+    }
+
+    fun deleteImportedSkill(skillId: String) {
+        viewModelScope.launch { prefsRepo.deleteImportedSkill(skillId) }
     }
 
     fun saveByokSettings(settings: ByokSettings) {

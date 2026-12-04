@@ -280,11 +280,11 @@ fun ByokSettingsDialog(
                         AssistChip(
                             onClick = {
                                 openAiBaseUrl = "https://openrouter.ai/api/v1"
-                                openAiModel = "openai/gpt-4.1-mini"
+                                openAiModel = "openrouter/free"
                                 discoveredModels = emptyList()
                                 fetchModelsError = null
                             },
-                            label = { Text("OpenRouter (All/Free)") },
+                            label = { Text("OpenRouter (Free/All)") },
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .testTag("preset_openrouter")

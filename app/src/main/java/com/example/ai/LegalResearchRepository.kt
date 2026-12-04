@@ -33,6 +33,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 
 private const val TAG = "LegalResearchRepo"
 
@@ -242,7 +243,8 @@ class LegalResearchRepository {
             throw IllegalStateException("Fact-Pattern Issue Spotter returned an empty response.")
         }
 
-        val json = JSONObject(jsonText)
+        val json = runCatching { JSONTokener(jsonText).nextValue() as? JSONObject }.getOrNull()
+            ?: throw IllegalStateException("Fact-Pattern Issue Spotter returned an invalid JSON response.")
         return IssueFraming(
             chronologicalMaterialFacts = json.optStringList("chronologicalMaterialFacts"),
             legalDoctrinesAndIssues = json.optStringList("legalDoctrinesAndIssues"),
@@ -377,7 +379,8 @@ class LegalResearchRepository {
             throw IllegalStateException("Legal research generation returned an empty response.")
         }
 
-        val json = JSONObject(inferenceResult.jsonText)
+        val json = runCatching { JSONTokener(inferenceResult.jsonText).nextValue() as? JSONObject }.getOrNull()
+            ?: throw IllegalStateException("Legal research generation returned an invalid JSON payload instead of a structured object.")
         val framingObj = json.optJSONObject("framing")
         val framing = if (framingObj != null) {
             IssueFraming(
@@ -437,21 +440,27 @@ class LegalResearchRepository {
         val mergedSources = (inferenceResult.groundingSources + feedGroundingSources)
             .distinctBy { it.url }
 
-        val baseNotes = json.optString("proceduralAndLimitationNotes", "")
+        val baseNotes = json.optCleanString("proceduralAndLimitationNotes", "")
         val combinedNotes = listOfNotNull(
             baseNotes.takeIf { it.isNotBlank() },
             inferenceResult.groundingFallbackNote
         ).joinToString("\n\n")
 
+        val defaultFramework = if (config.activeSkillName.isNotBlank() || config.playbook != com.example.model.LegalPlaybook.GENERAL_RESEARCH) {
+            "${config.researchMode.shortLabel} · ${config.activeLensLabel}"
+        } else {
+            config.researchMode.shortLabel
+        }
+
         return LegalResearchResult(
             query = query.trim(),
             config = config,
             framing = framing,
-            executiveSummary = json.optString("executiveSummary", ""),
-            analysisFrameworkLabel = json.optString(
+            executiveSummary = json.optCleanString("executiveSummary", ""),
+            analysisFrameworkLabel = json.optCleanString(
                 "analysisFrameworkLabel",
-                config.researchMode.shortLabel
-            ),
+                defaultFramework
+            ).ifBlank { defaultFramework },
             analysisSections = analysisSections,
             proceduralAndLimitationNotes = combinedNotes,
             cases = deduplicatedSortedCases,
@@ -670,8 +679,8 @@ class LegalResearchRepository {
         if (array == null) return emptyList()
         return (0 until array.length()).mapNotNull { i ->
             val obj = array.optJSONObject(i) ?: return@mapNotNull null
-            val heading = obj.optString("heading", "").trim()
-            val body = obj.optString("body", "").trim()
+            val heading = obj.optCleanString("heading").trim()
+            val body = obj.optCleanString("body").trim()
             if (heading.isBlank() && body.isBlank()) null
             else AnalysisSection(heading = heading, body = body)
         }
@@ -681,11 +690,11 @@ class LegalResearchRepository {
         if (array == null) return emptyList()
         return (0 until array.length()).mapNotNull { i ->
             val obj = array.optJSONObject(i) ?: return@mapNotNull null
-            val oscola = obj.optString("oscolaCitation", "").trim().removeSuffix(".")
-            val name = obj.optString("caseName", "").trim().ifBlank { oscola }
+            val oscola = obj.optCleanString("oscolaCitation").trim().removeSuffix(".")
+            val name = obj.optCleanString("caseName").trim().ifBlank { oscola }
             if (name.isBlank() && oscola.isBlank()) return@mapNotNull null
             val tier = obj.optInt("tier", 5).coerceIn(1, 5)
-            val rawTierLabel = obj.optString("tierLabel", "").trim()
+            val rawTierLabel = obj.optCleanString("tierLabel").trim()
             val resolvedTierLabel = when {
                 tier == 5 && !rawTierLabel.contains("PERSUASIVE", ignoreCase = true) ->
                     if (rawTierLabel.isBlank()) "Tier 5 — PERSUASIVE ONLY" else "$rawTierLabel (PERSUASIVE ONLY)"
@@ -695,19 +704,19 @@ class LegalResearchRepository {
             CaseAuthority(
                 caseName = name,
                 oscolaCitation = oscola,
-                url = obj.optString("url", "").trim(),
+                url = obj.optCleanString("url").trim(),
                 tier = tier,
                 tierLabel = resolvedTierLabel,
-                courtName = obj.optString("courtName", "").trim(),
-                decisionYear = obj.optString("decisionYear", "").trim(),
+                courtName = obj.optCleanString("courtName").trim(),
+                decisionYear = obj.optCleanString("decisionYear").trim(),
                 authorityStatus = AuthorityCurrencyStatus.fromWire(
-                    obj.optString("authorityStatus", "CAUTION_VERIFY")
+                    obj.optCleanString("authorityStatus", "CAUTION_VERIFY").ifBlank { "CAUTION_VERIFY" }
                 ),
-                currencyExplanation = obj.optString("currencyExplanation", "").trim(),
-                subsequentTreatment = obj.optString("subsequentTreatment", "").trim(),
-                materialFacts = obj.optString("materialFacts", "").trim(),
-                ratioDecidendi = obj.optString("ratioDecidendi", "").trim(),
-                notableObiter = obj.optString("notableObiter", "").trim()
+                currencyExplanation = obj.optCleanString("currencyExplanation").trim(),
+                subsequentTreatment = obj.optCleanString("subsequentTreatment").trim(),
+                materialFacts = obj.optCleanString("materialFacts").trim(),
+                ratioDecidendi = obj.optCleanString("ratioDecidendi").trim(),
+                notableObiter = obj.optCleanString("notableObiter").trim()
             )
         }
     }
@@ -716,16 +725,20 @@ class LegalResearchRepository {
         if (array == null) return emptyList()
         return (0 until array.length()).mapNotNull { i ->
             val obj = array.optJSONObject(i) ?: return@mapNotNull null
-            val title = obj.optString("title", "").trim().removeSuffix(".")
-            val oscola = obj.optString("oscolaCitation", "").trim().removeSuffix(".")
+            val title = obj.optCleanString("title").trim().removeSuffix(".")
+            val oscola = obj.optCleanString("oscolaCitation").trim().removeSuffix(".")
             if (title.isBlank() && oscola.isBlank()) return@mapNotNull null
             StatuteAuthority(
                 title = title.ifBlank { oscola },
                 oscolaCitation = oscola.ifBlank { title },
-                legislationType = obj.optString("legislationType", "UK Legislation").trim(),
-                inForceStatus = obj.optString("inForceStatus", "Verify current status on legislation.gov.uk").trim(),
-                relevantProvisions = obj.optString("relevantProvisions", "").trim(),
-                url = obj.optString("url", "").trim()
+                legislationType = obj.optCleanString("legislationType", "UK Legislation")
+                    .trim()
+                    .ifBlank { "UK Legislation" },
+                inForceStatus = obj.optCleanString("inForceStatus", "Verify current status on legislation.gov.uk")
+                    .trim()
+                    .ifBlank { "Verify current status on legislation.gov.uk" },
+                relevantProvisions = obj.optCleanString("relevantProvisions").trim(),
+                url = obj.optCleanString("url").trim()
             )
         }
     }
@@ -734,24 +747,26 @@ class LegalResearchRepository {
         if (array == null) return emptyList()
         return (0 until array.length()).mapNotNull { i ->
             val obj = array.optJSONObject(i) ?: return@mapNotNull null
-            val title = obj.optString("title", "").trim()
-            val oscola = obj.optString("oscolaCitation", "").trim().removeSuffix(".")
+            val title = obj.optCleanString("title").trim()
+            val oscola = obj.optCleanString("oscolaCitation").trim().removeSuffix(".")
             if (title.isBlank() && oscola.isBlank()) return@mapNotNull null
             CommentarySource(
                 title = title.ifBlank { oscola },
                 oscolaCitation = oscola.ifBlank { title },
-                sourceType = obj.optString("sourceType", "Legal Commentary").trim(),
-                keyTakeaways = obj.optString("keyTakeaways", "").trim(),
-                url = obj.optString("url", "").trim()
+                sourceType = obj.optCleanString("sourceType", "Legal Commentary")
+                    .trim()
+                    .ifBlank { "Legal Commentary" },
+                keyTakeaways = obj.optCleanString("keyTakeaways").trim(),
+                url = obj.optCleanString("url").trim()
             )
         }
     }
 
     private fun JSONObject.optStringList(key: String): List<String> {
         val arr = optJSONArray(key) ?: return emptyList()
-        return (0 until arr.length())
-            .map { arr.optString(it, "").trim() }
-            .filter { it.isNotBlank() }
+        return (0 until arr.length()).mapNotNull { idx ->
+            if (arr.isNull(idx)) null else arr.optString(idx, "").trim().takeIf { it.isNotBlank() }
+        }
     }
 
     fun buildResearchPackMarkdown(result: LegalResearchResult): String = buildString {

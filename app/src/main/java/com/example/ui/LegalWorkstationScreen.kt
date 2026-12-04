@@ -29,9 +29,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Balance
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Search
@@ -92,6 +95,7 @@ import com.example.ui.components.ByokSettingsDialog
 import com.example.ui.components.CommentaryTab
 import com.example.ui.components.DisclaimerBanner
 import com.example.ui.components.HierarchicalAuthoritiesTab
+import com.example.ui.components.LegalSkillsDialog
 import com.example.ui.components.OscolaTablesTab
 import com.example.ui.components.PipelineProgressCard
 import com.example.ui.components.RecentSearchesBottomSheet
@@ -113,6 +117,7 @@ fun LegalWorkstationScreen(
     val config by viewModel.workspaceConfig.collectAsStateWithLifecycle()
     val byokSettings by viewModel.byokSettings.collectAsStateWithLifecycle()
     val recentSearches by viewModel.recentSearches.collectAsStateWithLifecycle()
+    val importedSkills by viewModel.importedSkills.collectAsStateWithLifecycle()
     val queryText by viewModel.queryText.collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val selectedTabIndex by viewModel.selectedTabIndex.collectAsStateWithLifecycle()
@@ -124,8 +129,32 @@ fun LegalWorkstationScreen(
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
 
     var showSettingsModal by rememberSaveable { mutableStateOf(false) }
+    var showSkillsModal by rememberSaveable { mutableStateOf(false) }
     var showRecentSearchesSheet by rememberSaveable { mutableStateOf(false) }
     var pendingMarkdownExport by remember { mutableStateOf<String?>(null) }
+
+    val loadDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    stream.bufferedReader(Charsets.UTF_8).readText()
+                }.orEmpty().trim()
+            }.onSuccess { text ->
+                if (text.isNotBlank()) {
+                    viewModel.onQueryChange(text.take(24_000))
+                    coroutineScope.launch {
+                        snackbarHostState.showSnackbar("Loaded document text into query box.")
+                    }
+                } else {
+                    Toast.makeText(context, "Selected file is empty.", Toast.LENGTH_SHORT).show()
+                }
+            }.onFailure {
+                Toast.makeText(context, "Unable to read document text.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     val exportMarkdownLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/markdown")
@@ -172,6 +201,18 @@ fun LegalWorkstationScreen(
                     snackbarHostState.showSnackbar(statusMsg)
                 }
             }
+        )
+    }
+
+    if (showSkillsModal) {
+        LegalSkillsDialog(
+            config = config,
+            importedSkills = importedSkills,
+            onSelectPlaybook = viewModel::setPlaybook,
+            onActivateCustomSkill = viewModel::activateCustomSkill,
+            onInstallAndActivateSkill = viewModel::installAndActivateSkill,
+            onDeleteSkill = viewModel::deleteImportedSkill,
+            onDismiss = { showSkillsModal = false }
         )
     }
 
@@ -268,6 +309,15 @@ fun LegalWorkstationScreen(
                                 }
                             }
                             IconButton(
+                                onClick = { showSkillsModal = true },
+                                modifier = Modifier.testTag("skills_plugins_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Extension,
+                                    contentDescription = "Open UK Legal Playbooks and Claude Plugins"
+                                )
+                            }
+                            IconButton(
                                 onClick = { showSettingsModal = true },
                                 modifier = Modifier.testTag("byok_settings_button")
                             ) {
@@ -307,7 +357,8 @@ fun LegalWorkstationScreen(
                                 showConfigureAction = showDrawerButton,
                                 onOpenControls = {
                                     coroutineScope.launch { drawerState.open() }
-                                }
+                                },
+                                onOpenPlaybooks = { showSkillsModal = true }
                             )
 
                             QueryInputCard(
@@ -316,6 +367,11 @@ fun LegalWorkstationScreen(
                                 sampleScenarios = viewModel.sampleScenarios,
                                 onQueryChange = viewModel::onQueryChange,
                                 onSelectScenario = viewModel::selectSampleScenario,
+                                onLoadDocument = {
+                                    loadDocumentLauncher.launch(arrayOf("text/plain", "text/markdown", "text/*", "*/*"))
+                                },
+                                onOpenPlaybooks = { showSkillsModal = true },
+                                activeLensLabel = config.activeLensLabel,
                                 onSubmit = {
                                     focusManager.clearFocus()
                                     viewModel.submitResearch(forceRefresh = false)
@@ -400,6 +456,7 @@ fun LegalWorkstationScreen(
                         onToggleLegislation = viewModel::setLegislationGovUk,
                         onToggleCommentary = viewModel::setOpenAccessCommentary,
                         onToggleDeepAnalysisPro = viewModel::setDeepAnalysisPro,
+                        onOpenSkillsDialog = { showSkillsModal = true },
                         modifier = Modifier.padding(top = 12.dp)
                     )
                 }
@@ -422,7 +479,11 @@ fun LegalWorkstationScreen(
                             onToggleBailii = viewModel::setBailiiAndTna,
                             onToggleLegislation = viewModel::setLegislationGovUk,
                             onToggleCommentary = viewModel::setOpenAccessCommentary,
-                            onToggleDeepAnalysisPro = viewModel::setDeepAnalysisPro
+                            onToggleDeepAnalysisPro = viewModel::setDeepAnalysisPro,
+                            onOpenSkillsDialog = {
+                                coroutineScope.launch { drawerState.close() }
+                                showSkillsModal = true
+                            }
                         )
                     }
                 }
@@ -440,7 +501,8 @@ private fun ActiveConfigSummaryBar(
     byok: ByokSettings,
     firebaseAvailable: Boolean,
     showConfigureAction: Boolean,
-    onOpenControls: () -> Unit
+    onOpenControls: () -> Unit,
+    onOpenPlaybooks: () -> Unit
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -460,6 +522,10 @@ private fun ActiveConfigSummaryBar(
             ) {
                 StatusPill(label = config.researchMode.shortLabel)
                 StatusPill(label = config.jurisdictionScope.shortLabel)
+                StatusPill(
+                    label = config.activeLensLabel,
+                    onClick = onOpenPlaybooks
+                )
                 StatusPill(
                     label = when {
                         byok.isOpenAiCompatibleActive -> "Unlimited Local"
@@ -497,11 +563,15 @@ private fun ActiveConfigSummaryBar(
 }
 
 @Composable
-private fun StatusPill(label: String) {
+private fun StatusPill(
+    label: String,
+    onClick: (() -> Unit)? = null
+) {
     Surface(
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        shape = MaterialTheme.shapes.extraSmall
+        shape = MaterialTheme.shapes.extraSmall,
+        modifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
     ) {
         Text(
             text = label,
@@ -520,6 +590,9 @@ private fun QueryInputCard(
     sampleScenarios: List<SampleLegalScenario>,
     onQueryChange: (String) -> Unit,
     onSelectScenario: (SampleLegalScenario) -> Unit,
+    onLoadDocument: () -> Unit,
+    onOpenPlaybooks: () -> Unit,
+    activeLensLabel: String,
     onSubmit: () -> Unit
 ) {
     Surface(
@@ -589,6 +662,44 @@ private fun QueryInputCard(
                             modifier = Modifier.testTag("sample_scenario_$idx")
                         )
                     }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onLoadDocument,
+                    enabled = !isRunning,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("load_contract_doc_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.FileOpen,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Load .txt/.md Doc", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                OutlinedButton(
+                    onClick = onOpenPlaybooks,
+                    enabled = !isRunning,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("query_playbooks_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Extension,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(activeLensLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
 

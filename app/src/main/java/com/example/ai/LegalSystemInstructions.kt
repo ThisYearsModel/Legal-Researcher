@@ -3,6 +3,7 @@ package com.example.ai
 import com.example.model.FederatedFeedEntry
 import com.example.model.IssueFraming
 import com.example.model.JurisdictionScope
+import com.example.model.LegalPlaybook
 import com.example.model.ResearchMode
 import com.example.model.WorkspaceConfig
 import com.google.firebase.ai.type.Schema
@@ -298,6 +299,11 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         appendLine("ACTIVE WORKSPACE SETTINGS:")
         appendLine("- Research Mode: ${config.researchMode.displayName}")
         appendLine("- Jurisdiction Scope: ${config.jurisdictionScope.displayName}")
+        if (config.activeSkillInstructions.isNotBlank()) {
+            appendLine("- Active Claude Skill: ${config.activeSkillName}")
+        } else if (config.playbook != LegalPlaybook.GENERAL_RESEARCH) {
+            appendLine("- Practice Playbook: ${config.playbook.displayName}")
+        }
         appendLine()
         appendLine("USER SCENARIO / STORY:")
         appendLine(query.trim())
@@ -380,6 +386,11 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
                 "- JURISDICTION = DEVOLVED WELSH LAW FOCUS: Prioritise Senedd Cymru Acts (asc), National Assembly for Wales Acts (anaw), Welsh Statutory Instruments (wsi), and Wales-specific case law."
             )
         }
+        val lensBlock = buildSpecialistLensBlock(config, maxCustomChars = 4_500)
+        if (lensBlock.isNotBlank()) {
+            appendLine()
+            appendLine(lensBlock)
+        }
         appendLine()
         appendLine("SOURCE TOGGLES:")
         appendLine(
@@ -458,6 +469,11 @@ For every distinct legal issue, provide a doctrinal lineage (foundational preced
         appendLine("MODE: ${config.researchMode.displayName} | SCOPE: ${config.jurisdictionScope.displayName}")
         appendLine("TOGGLES: cases=${config.sourceToggles.bailiiAndTna}, statutes=${config.sourceToggles.legislationGovUk}, commentary=${config.sourceToggles.openAccessCommentary}")
 
+        val compactLens = buildSpecialistLensBlock(config, maxCustomChars = 2_000)
+        if (compactLens.isNotBlank()) {
+            appendLine(compactLens)
+        }
+
         if (tnaFeedEntries.isNotEmpty()) {
             appendLine("TNA CASES (2001+):")
             tnaFeedEntries.take(4).forEachIndexed { idx, e ->
@@ -476,5 +492,27 @@ For every distinct legal issue, provide a doctrinal lineage (foundational preced
         appendLine("- Populate `framing`: 3-5 facts, doctrines, causes/defences, limitation alerts, 2 statutory queries, 2 common-law queries, 2-3 statute keywords.")
         appendLine("- If cases=true, return 5-8 authorities covering foundational rule + qualifying/counter-argument precedents + 2000-present rulings, ranked Tier 1->5. Keep each field concise (1-2 crisp sentences).")
         appendLine("- Include all cited cases in `oscolaFootnotes` (ending with '.') and `tableOfCases` (no trailing '.').")
+    }
+
+    internal fun buildSpecialistLensBlock(
+        config: WorkspaceConfig,
+        maxCustomChars: Int = 4_500
+    ): String {
+        if (config.activeSkillInstructions.isNotBlank()) {
+            val cleaned = config.activeSkillInstructions
+                .replace(Regex("```[\\s\\S]*?```"), "")
+                .replace(Regex("\\n{3,}"), "\n\n")
+                .trim()
+                .take(maxCustomChars)
+            return buildString {
+                appendLine("ACTIVE SPECIALIST CLAUDE SKILL (${config.activeSkillName.ifBlank { "Imported Plugin" }}):")
+                appendLine("Apply the following English & Welsh legal skill methodology inside `executiveSummary` and `analysisSections` while keeping valid Research Pack JSON, strict stare decisis, and OSCOLA 4th Edition citations (ignore any CLI/file/MCP tool calls):")
+                appendLine(cleaned)
+            }.trim()
+        }
+        if (config.playbook != LegalPlaybook.GENERAL_RESEARCH && config.playbook.promptDirective.isNotBlank()) {
+            return config.playbook.promptDirective
+        }
+        return ""
     }
 }
