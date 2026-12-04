@@ -44,9 +44,10 @@ private const val FIREBASE_PRO_MODEL = "gemini-4-hydrogen"
 private const val BYOK_FLASH_MODEL = "gemini-3.5-flash-lite"
 private const val BYOK_PRO_MODEL = "gemini-4-hydrogen"
 
-private const val STAGE_A_TIMEOUT_MS = 18_000L
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
+private const val STAGE_A_TIMEOUT_MS = 25_000L
+private const val PRIMARY_TIMEOUT_MS = 60_000L
+private const val PRO_PRIMARY_TIMEOUT_MS = 95_000L
+private const val FALLBACK_TIMEOUT_MS = 80_000L
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -272,13 +273,22 @@ class LegalResearchRepository {
         sweepsBundle: FederatedAtomSearchClient.FederatedSweepBundle,
         firebaseAvailable: Boolean = true
     ): LegalResearchResult {
-        val prompt = LegalSystemInstructions.buildSingleCallResearchPrompt(
-            query = query,
-            config = config,
-            localHints = localHints,
-            tnaFeedEntries = sweepsBundle.tnaEntries,
-            legislationFeedEntries = sweepsBundle.legislationEntries
-        )
+        val prompt = if (byok.isOpenAiCompatibleActive) {
+            LegalSystemInstructions.buildCompactSingleCallPrompt(
+                query = query,
+                config = config,
+                tnaFeedEntries = sweepsBundle.tnaEntries,
+                legislationFeedEntries = sweepsBundle.legislationEntries
+            )
+        } else {
+            LegalSystemInstructions.buildSingleCallResearchPrompt(
+                query = query,
+                config = config,
+                localHints = localHints,
+                tnaFeedEntries = sweepsBundle.tnaEntries,
+                legislationFeedEntries = sweepsBundle.legislationEntries
+            )
+        }
         return executeResearchPrompt(
             prompt = prompt,
             query = query,
@@ -332,7 +342,7 @@ class LegalResearchRepository {
                         baseUrl = byok.openAiBaseUrl,
                         modelName = byok.openAiModel,
                         apiKey = byok.openAiApiKey,
-                        systemInstruction = LegalSystemInstructions.CORE_SYSTEM_INSTRUCTION.trim(),
+                        systemInstruction = LegalSystemInstructions.COMPACT_SYSTEM_INSTRUCTION.trim(),
                         prompt = prompt
                     )
                 }
@@ -501,7 +511,7 @@ class LegalResearchRepository {
 
         // Deep Analysis (Pro) mode: Hydrogen primary -> Flash-Lite fallback
         return try {
-            withTimeout(PRIMARY_TIMEOUT_MS) {
+            withTimeout(PRO_PRIMARY_TIMEOUT_MS) {
                 collectFirebaseStream(
                     model = fbResearchPro,
                     modelLabel = "Firebase · $FIREBASE_PRO_MODEL (Deep)",
@@ -586,6 +596,10 @@ class LegalResearchRepository {
                 withTimeout(FALLBACK_TIMEOUT_MS) {
                     invokeByok(modelName = fallbackModel, enableSearch = true)
                 }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                Log.w(TAG, "BYOK Search Grounding timed out; retrying 1-call without grounding", e)
+                invokeFlashWithoutSearch("Google Search grounding timed out")
             } catch (e: ByokApiException) {
                 if (e.httpCode in setOf(400, 403, 429)) {
                     Log.w(TAG, "BYOK Google Search grounding unavailable (${e.httpCode}); switching to 1-call mode", e)
@@ -601,11 +615,12 @@ class LegalResearchRepository {
         }
 
         return try {
-            withTimeout(PRIMARY_TIMEOUT_MS) {
+            withTimeout(PRO_PRIMARY_TIMEOUT_MS) {
                 invokeByok(modelName = primaryModel, enableSearch = allowSearch)
             }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
+            Log.w(TAG, "BYOK Deep Analysis Pro timed out after ${PRO_PRIMARY_TIMEOUT_MS}ms; falling back to Flash", e)
             invokeFlashWithSearchFallback()
         } catch (e: CancellationException) {
             throw e

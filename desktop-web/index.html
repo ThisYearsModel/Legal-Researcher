@@ -216,18 +216,22 @@
 
         <div id="openAiProviderFields" class="provider-fields hidden">
           <div class="instructions-box">
-            <h4>Unlimited Desktop AI via Ollama / LM Studio (or Groq / OpenRouter):</h4>
+            <h4>Alternative Cloud &amp; Local AI (ChatGPT, Claude, OpenRouter, Mistral &amp; Ollama):</h4>
             <ol>
-              <li>Install <a href="https://ollama.com" target="_blank" rel="noopener noreferrer">ollama.com</a> on your computer and pull a model (e.g. <code>ollama pull llama3.1:8b</code>).</li>
-              <li>Start Ollama with browser CORS enabled: <code>OLLAMA_ORIGINS="*" ollama serve</code> (or enable CORS in LM Studio Local Server).</li>
-              <li>Choose a preset below or enter any OpenAI-compatible <code>/v1</code> URL—<strong>unlimited queries, zero rate limits, zero API cost</strong>.</li>
+              <li><strong>Best Reliability:</strong> Use <strong>OpenAI (ChatGPT)</strong> (<code>gpt-4.1-mini</code>), <strong>Claude (Anthropic)</strong> (<code>claude-sonnet-5-5</code>), or <strong>OpenRouter</strong> (access Claude, ChatGPT &amp; <code>:free</code> models with one key).</li>
+              <li><strong>Generous Free Tier:</strong> <strong>Mistral</strong> (<code>mistral-small-latest</code>) avoids Groq's small tokens-per-minute cap.</li>
+              <li><strong>Unlimited Local:</strong> Start Ollama with <code>OLLAMA_ORIGINS="*" ollama serve</code> (blank API key).</li>
             </ol>
           </div>
 
           <div class="preset-row">
-            <button type="button" class="chip-btn" id="presetOllamaBtn">Ollama Local (Unlimited)</button>
-            <button type="button" class="chip-btn" id="presetLmStudioBtn">LM Studio Local (Unlimited)</button>
-            <button type="button" class="chip-btn" id="presetGroqBtn">Groq Cloud (Free Tier)</button>
+            <button type="button" class="chip-btn" id="presetOpenAiBtn">ChatGPT (OpenAI)</button>
+            <button type="button" class="chip-btn" id="presetClaudeBtn">Claude (Anthropic)</button>
+            <button type="button" class="chip-btn" id="presetOpenRouterBtn">OpenRouter (All/Free)</button>
+            <button type="button" class="chip-btn" id="presetMistralBtn">Mistral (Free Tier)</button>
+            <button type="button" class="chip-btn" id="presetGroqBtn">Groq Cloud</button>
+            <button type="button" class="chip-btn" id="presetOllamaBtn">Ollama Local</button>
+            <button type="button" class="chip-btn" id="presetLmStudioBtn">LM Studio Local</button>
           </div>
 
           <label class="field-label" for="openAiBaseUrlInput">OpenAI-Compatible Base URL</label>

@@ -408,6 +408,11 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         appendLine("- Footnotes MUST end with a full stop; standalone citations, tableOfCases, and tableOfLegislation MUST NOT end with a full stop. Include all retrieved cases in oscolaFootnotes and tableOfCases.")
     }
 
+    const val COMPACT_SYSTEM_INSTRUCTION: String = """
+You are an expert English & Welsh legal research assistant strictly enforcing stare decisis (Tier 1 UKSC/UKHL -> Tier 2 EWCA -> Tier 3 EWHC -> Tier 4 UKUT/EAT -> Tier 5 UKPC/Scot/NI/Commonwealth marked PERSUASIVE ONLY) and OSCOLA 4th Edition rules (*Party v Party* [Year] Report; footnotes end with '.', standalone citations & tables do NOT).
+For every distinct legal issue, provide a doctrinal lineage (foundational precedent + qualifying/counter-argument authorities + 2000–present reaffirming decisions) without inventing citations or URLs.
+"""
+
     fun buildSingleCallResearchPrompt(
         query: String,
         config: WorkspaceConfig,
@@ -416,9 +421,6 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         legislationFeedEntries: List<FederatedFeedEntry>
     ): String = buildString {
         appendLine("Perform BOTH (A) the FACT-TO-ISSUE SPOTTER inside `framing` AND (B) SWEEP 3 (Historical pre-2001 BAILII cases + Open-Access Commentary via Google Search Grounding) + full Research Pack synthesis in ONE JSON response.")
-        appendLine()
-        appendLine("USER SCENARIO:")
-        appendLine(query.trim())
         appendLine()
         appendLine("LOCAL FEED HINTS:")
         appendLine("- Query Hints: ${localHints.statutorySearchQueries.joinToString(" | ")}")
@@ -442,5 +444,37 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         appendLine("- statutorySearchQueries: EXACTLY 2 modern statutory phrasing queries.")
         appendLine("- commonLawSearchQueries: EXACTLY 2 classic English common-law queries.")
         appendLine("- statuteTitleKeywords: 2 to 3 short Act-title keywords.")
+    }
+
+    fun buildCompactSingleCallPrompt(
+        query: String,
+        config: WorkspaceConfig,
+        tnaFeedEntries: List<FederatedFeedEntry>,
+        legislationFeedEntries: List<FederatedFeedEntry>
+    ): String = buildString {
+        appendLine("Produce a complete English & Welsh Legal Research Pack JSON (including `framing`) for this scenario.")
+        appendLine()
+        appendLine("SCENARIO: ${query.trim()}")
+        appendLine("MODE: ${config.researchMode.displayName} | SCOPE: ${config.jurisdictionScope.displayName}")
+        appendLine("TOGGLES: cases=${config.sourceToggles.bailiiAndTna}, statutes=${config.sourceToggles.legislationGovUk}, commentary=${config.sourceToggles.openAccessCommentary}")
+
+        if (tnaFeedEntries.isNotEmpty()) {
+            appendLine("TNA CASES (2001+):")
+            tnaFeedEntries.take(4).forEachIndexed { idx, e ->
+                appendLine("${idx + 1}. ${e.title} (${e.courtOrLegislationType}, ${e.publishedOrUpdated}) ${e.url}")
+            }
+        }
+        if (legislationFeedEntries.isNotEmpty()) {
+            appendLine("LEGISLATION.GOV.UK:")
+            legislationFeedEntries.take(4).forEachIndexed { idx, e ->
+                appendLine("${idx + 1}. ${e.title} (${e.courtOrLegislationType}) ${e.url}")
+            }
+        }
+
+        appendLine()
+        appendLine("RULES:")
+        appendLine("- Populate `framing`: 3-5 facts, doctrines, causes/defences, limitation alerts, 2 statutory queries, 2 common-law queries, 2-3 statute keywords.")
+        appendLine("- If cases=true, return 5-8 authorities covering foundational rule + qualifying/counter-argument precedents + 2000-present rulings, ranked Tier 1->5. Keep each field concise (1-2 crisp sentences).")
+        appendLine("- Include all cited cases in `oscolaFootnotes` (ending with '.') and `tableOfCases` (no trailing '.').")
     }
 }

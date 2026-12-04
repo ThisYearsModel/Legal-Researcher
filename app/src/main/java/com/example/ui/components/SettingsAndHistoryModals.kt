@@ -140,7 +140,7 @@ fun ByokSettingsDialog(
                     FilterChip(
                         selected = provider == AiEngineProvider.OPENAI_COMPATIBLE,
                         onClick = { provider = AiEngineProvider.OPENAI_COMPATIBLE },
-                        label = { Text("Local AI (Ollama on Phone)") },
+                        label = { Text("ChatGPT / Claude / Ollama") },
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("provider_local_chip")
@@ -181,7 +181,7 @@ fun ByokSettingsDialog(
                     }
 
                     Text(
-                        text = "Leave blank to use Firebase AI Logic if configured, or switch to Local AI (Ollama on Phone) for unlimited offline/local use with zero Gemini rate limits.",
+                        text = "Leave blank to use Firebase AI Logic if configured, or switch to ChatGPT / Claude / Ollama when Gemini runs out of quota.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -227,22 +227,22 @@ fun ByokSettingsDialog(
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
-                                text = "Unlimited Local AI (No Gemini API Required)",
+                                text = "Alternative Cloud & Local AI Engines",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = StrongAuthorityFg
                             )
                             Text(
-                                text = "1. Start your on-device Ollama or OpenAI-compatible server app (e.g. port 11434).",
+                                text = "• Best Reliability: OpenAI (ChatGPT gpt-4.1-mini), Anthropic Claude (claude-sonnet-5-5), or OpenRouter (access Claude, ChatGPT & free models with 1 key).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = StrongAuthorityFg
                             )
                             Text(
-                                text = "2. Pull/load an instruction-following model (e.g. llama3.2:3b, qwen2.5:3b, or llama3.1:8b).",
+                                text = "• Generous Free Cloud Tier: Mistral AI (mistral-small-latest) or OpenRouter ':free' models avoid Groq's tight per-minute token caps.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = StrongAuthorityFg
                             )
                             Text(
-                                text = "3. Confirm the local Base URL & Model ID below and leave API Key blank.",
+                                text = "• Unlimited Offline: Local Ollama on port 11434 with blank API Key.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = StrongAuthorityFg
                             )
@@ -255,8 +255,68 @@ fun ByokSettingsDialog(
                     ) {
                         AssistChip(
                             onClick = {
+                                openAiBaseUrl = "https://api.openai.com/v1"
+                                openAiModel = "gpt-4.1-mini"
+                                discoveredModels = emptyList()
+                                fetchModelsError = null
+                            },
+                            label = { Text("ChatGPT (OpenAI)") },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("preset_openai_chatgpt")
+                        )
+                        AssistChip(
+                            onClick = {
+                                openAiBaseUrl = "https://api.anthropic.com/v1"
+                                openAiModel = "claude-sonnet-5-5"
+                                discoveredModels = emptyList()
+                                fetchModelsError = null
+                            },
+                            label = { Text("Claude (Anthropic)") },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("preset_anthropic_claude")
+                        )
+                        AssistChip(
+                            onClick = {
+                                openAiBaseUrl = "https://openrouter.ai/api/v1"
+                                openAiModel = "openai/gpt-4.1-mini"
+                                discoveredModels = emptyList()
+                                fetchModelsError = null
+                            },
+                            label = { Text("OpenRouter (All/Free)") },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("preset_openrouter")
+                        )
+                        AssistChip(
+                            onClick = {
+                                openAiBaseUrl = "https://api.mistral.ai/v1"
+                                openAiModel = "mistral-small-latest"
+                                discoveredModels = emptyList()
+                                fetchModelsError = null
+                            },
+                            label = { Text("Mistral (Free Tier)") },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("preset_mistral")
+                        )
+                        AssistChip(
+                            onClick = {
+                                openAiBaseUrl = "https://api.groq.com/openai/v1"
+                                openAiModel = "openai/gpt-oss-120b"
+                                discoveredModels = emptyList()
+                                fetchModelsError = null
+                            },
+                            label = { Text("Groq Cloud") },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("preset_groq_cloud")
+                        )
+                        AssistChip(
+                            onClick = {
                                 openAiBaseUrl = "http://127.0.0.1:11434/v1"
-                                if (openAiModel.isBlank() || openAiModel.contains("gpt-oss") || openAiModel.contains("llama-3.3-70b-versatile")) {
+                                if (openAiModel.isBlank() || openAiModel.contains("gpt") || openAiModel.contains("claude") || openAiModel.contains("mistral")) {
                                     openAiModel = "llama3.1:8b"
                                 }
                                 openAiApiKey = ""
@@ -282,28 +342,16 @@ fun ByokSettingsDialog(
                                 .heightIn(min = 48.dp)
                                 .testTag("preset_lmstudio_lan")
                         )
-                        AssistChip(
-                            onClick = {
-                                openAiBaseUrl = "https://api.groq.com/openai/v1"
-                                openAiModel = "openai/gpt-oss-120b"
-                                discoveredModels = emptyList()
-                                fetchModelsError = null
-                            },
-                            label = { Text("Groq Cloud") },
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("preset_groq_cloud")
-                        )
                     }
 
                     OutlinedTextField(
                         value = openAiBaseUrl,
                         onValueChange = { openAiBaseUrl = it },
-                        label = { Text("OpenAI-Compatible Base URL") },
-                        placeholder = { Text("http://127.0.0.1:11434/v1") },
+                        label = { Text("API Base URL (OpenAI / Claude / Ollama)") },
+                        placeholder = { Text("https://api.openai.com/v1") },
                         singleLine = true,
                         supportingText = {
-                            Text("Loopback HTTP (127.0.0.1 / localhost) is permitted for on-device Ollama.")
+                            Text("Supports OpenAI, Anthropic Claude, OpenRouter, Mistral, Groq & localhost Ollama.")
                         },
                         modifier = Modifier
                             .fillMaxWidth()

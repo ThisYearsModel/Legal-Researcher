@@ -127,6 +127,21 @@ class LegalResearchUnitTest {
     }
 
     @Test
+    fun `openAiClient detects Anthropic Claude endpoints and resolves messages URL`() {
+        val client = OpenAiCompatibleRestClient()
+        assertTrue(client.isAnthropicEndpoint("https://api.anthropic.com/v1"))
+        assertFalse(client.isAnthropicEndpoint("https://api.openai.com/v1"))
+        assertEquals(
+            "https://api.anthropic.com/v1/messages",
+            client.resolveAnthropicMessagesUrl("https://api.anthropic.com/v1")
+        )
+        assertEquals(
+            "https://api.anthropic.com/v1/models",
+            client.resolveModelsUrl("https://api.anthropic.com/v1/messages")
+        )
+    }
+
+    @Test
     fun `byokSettings provider flags isolate Gemini BYOK and Local Ollama`() {
         val localSettings = ByokSettings(
             provider = AiEngineProvider.OPENAI_COMPATIBLE,

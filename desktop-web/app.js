@@ -582,61 +582,65 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     return JSON.parse(slice);
   }
 
+  const COMPACT_SYSTEM_INSTRUCTION = `You are an expert English & Welsh legal research assistant strictly enforcing stare decisis (Tier 1 UKSC/UKHL -> Tier 2 EWCA -> Tier 3 EWHC -> Tier 4 UKUT/EAT -> Tier 5 UKPC/Scot/NI/Commonwealth marked PERSUASIVE ONLY) and OSCOLA 4th Edition rules (*Party v Party* [Year] Report; footnotes end with '.', standalone citations & tables do NOT). Provide a doctrinal lineage per issue (foundational rule + qualifying/counter-argument authorities + 2000–present decisions) without inventing citations or URLs.`;
+
   async function callOpenAiCompatible({ baseUrl, modelName, apiKey, prompt, signal }) {
     if (!isSafeHttpUrl(baseUrl)) {
-      throw new Error('Invalid OpenAI-compatible Base URL. Must start with http:// or https://.');
+      throw new Error('Invalid API Base URL. Must start with http:// or https://.');
     }
-    const headers = { 'Content-Type': 'application/json' };
-    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-
-    const jsonSchemaHint = `Return ONLY a single valid JSON object (no markdown outside JSON) with exact keys:
-{
-  "framing": {
-    "chronologicalMaterialFacts": ["..."],
-    "legalDoctrinesAndIssues": ["..."],
-    "causesOfActionAndProtections": ["..."],
-    "limitationAlerts": ["..."],
-    "statutorySearchQueries": ["query 1", "query 2"],
-    "commonLawSearchQueries": ["query 1", "query 2"],
-    "statuteTitleKeywords": ["keyword 1", "keyword 2"]
-  },
-  "executiveSummary": "...",
-  "analysisFrameworkLabel": "...",
-  "analysisSections": [{"heading": "...", "body": "..."}],
-  "proceduralAndLimitationNotes": "...",
-  "cases": [{"caseName": "...", "oscolaCitation": "...", "url": "...", "tier": 1, "tierLabel": "Tier 1: UKSC — Binding", "courtName": "UKSC", "decisionYear": "2010", "authorityStatus": "STRONG_AUTHORITY", "currencyExplanation": "...", "subsequentTreatment": "...", "materialFacts": "...", "ratioDecidendi": "...", "notableObiter": "..."}],
-  "statutes": [{"title": "...", "oscolaCitation": "...", "legislationType": "...", "inForceStatus": "...", "relevantProvisions": "...", "url": "..."}],
-  "commentary": [{"title": "...", "oscolaCitation": "...", "sourceType": "...", "keyTakeaways": "...", "url": "..."}],
-  "oscolaFootnotes": ["..."],
-  "tableOfCases": ["..."],
-  "tableOfLegislation": ["..."]
-}`;
+    const isAnthropic = baseUrl.toLowerCase().includes('anthropic.com');
+    const jsonSchemaHint = `OUTPUT FORMAT: Return ONLY a single valid JSON object (no markdown fences) with keys:
+{"framing":{"chronologicalMaterialFacts":[""],"legalDoctrinesAndIssues":[""],"causesOfActionAndProtections":[""],"limitationAlerts":[""],"statutorySearchQueries":["",""],"commonLawSearchQueries":["",""],"statuteTitleKeywords":[""]},"executiveSummary":"","analysisFrameworkLabel":"","analysisSections":[{"heading":"","body":""}],"proceduralAndLimitationNotes":"","cases":[{"caseName":"","oscolaCitation":"*Party v Party* [Year] Report","url":"","tier":1,"tierLabel":"Tier 1: UKSC — Binding","courtName":"","decisionYear":"","authorityStatus":"STRONG_AUTHORITY|CONTEXT_DEPENDENT|CAUTION_VERIFY","currencyExplanation":"","subsequentTreatment":"","materialFacts":"","ratioDecidendi":"","notableObiter":""}],"statutes":[{"title":"","oscolaCitation":"","legislationType":"","inForceStatus":"","relevantProvisions":"","url":""}],"commentary":[{"title":"","oscolaCitation":"","sourceType":"","keyTakeaways":"","url":""}],"oscolaFootnotes":[""],"tableOfCases":[""],"tableOfLegislation":[""]}`;
 
     const resolveModelsUrl = (raw) => {
-      const clean = String(raw || '').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '');
+      const clean = String(raw || '').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '').replace(/\/messages$/, '');
       if (clean.endsWith('/models')) return clean;
       if (clean.endsWith('/v1')) return `${clean}/models`;
       return `${clean}/v1/models`;
     };
 
-    const resolveChatUrl = (raw) => {
+    const resolveEndpointUrl = (raw) => {
       const clean = String(raw || '').trim().replace(/\/+$/, '');
+      if (isAnthropic) {
+        if (clean.endsWith('/messages')) return clean;
+        if (clean.endsWith('/v1')) return `${clean}/messages`;
+        return `${clean}/v1/messages`;
+      }
       if (clean.endsWith('/chat/completions')) return clean;
       if (clean.endsWith('/v1')) return `${clean}/chat/completions`;
       return `${clean}/v1/chat/completions`;
     };
 
+    const systemContent = `${COMPACT_SYSTEM_INSTRUCTION}\n\n${jsonSchemaHint}`;
     const sendReq = async (targetModel, useResponseFormat) => {
-      const payload = {
-        model: targetModel,
-        messages: [
-          { role: 'system', content: `${SYSTEM_INSTRUCTION}\n\n${jsonSchemaHint}` },
-          { role: 'user', content: prompt }
-        ],
-        temperature: 0.2
-      };
-      if (useResponseFormat) payload.response_format = { type: 'json_object' };
-      return fetch(resolveChatUrl(baseUrl), {
+      const headers = { 'Content-Type': 'application/json' };
+      let payload;
+      if (isAnthropic) {
+        if (!apiKey) throw new Error('Anthropic Claude API requires your API key (sk-ant-...).');
+        headers['x-api-key'] = apiKey;
+        headers['anthropic-version'] = '2023-06-01';
+        headers['anthropic-dangerous-direct-browser-access'] = 'true';
+        payload = {
+          model: targetModel,
+          max_tokens: 4096,
+          temperature: 0.2,
+          system: systemContent,
+          messages: [{ role: 'user', content: prompt }]
+        };
+      } else {
+        if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+        payload = {
+          model: targetModel,
+          messages: [
+            { role: 'system', content: systemContent },
+            { role: 'user', content: prompt }
+          ],
+          temperature: 0.2,
+          max_tokens: 3200
+        };
+        if (useResponseFormat) payload.response_format = { type: 'json_object' };
+      }
+      return fetch(resolveEndpointUrl(baseUrl), {
         method: 'POST',
         signal,
         headers,
@@ -645,11 +649,11 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     };
 
     const invokeWithFormatFallback = async (targetModel) => {
-      let resp = await sendReq(targetModel, true);
+      let resp = await sendReq(targetModel, !isAnthropic);
       let bodyData = await resp.json().catch(() => ({}));
       const msgLower = String(bodyData?.error?.message || '').toLowerCase();
-      const missingModel = msgLower.includes('does not exist') || msgLower.includes('model_not_found');
-      if ((resp.status === 400 || resp.status === 422) && !missingModel) {
+      const missingModel = msgLower.includes('does not exist') || msgLower.includes('model_not_found') || msgLower.includes('not_found_error');
+      if (!isAnthropic && (resp.status === 400 || resp.status === 422) && !missingModel) {
         resp = await sendReq(targetModel, false);
         bodyData = await resp.json().catch(() => ({}));
       }
@@ -673,42 +677,55 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     }
 
     if (!res.ok) {
-      const msg = data?.error?.message || `HTTP ${res.status} from OpenAI-compatible API`;
+      const msg = data?.error?.message || `HTTP ${res.status} from API`;
+      if (res.status === 413 || msg.toLowerCase().includes('tokens per minute') || msg.toLowerCase().includes('tpm')) {
+        throw new Error(`Provider token-per-minute limit reached (${res.status}): ${msg}. Try OpenAI (ChatGPT), Anthropic Claude, OpenRouter, or Mistral in Settings.`);
+      }
       const err = new Error(msg);
       err.httpCode = res.status;
       throw err;
     }
-    const content = data?.choices?.[0]?.message?.content || '';
+    const content = isAnthropic
+      ? (Array.isArray(data?.content) ? data.content.map((b) => b?.text || '').join('') : '')
+      : (data?.choices?.[0]?.message?.content || '');
     if (!content) throw new Error('Provider returned an empty response.');
+    const tag = isAnthropic ? 'Claude' : 'OpenAI-Compat';
     return {
       parsed: extractJsonObject(content),
       webSearchQueries: [],
       groundingSources: [],
-      modelUsed: activeModel === modelName ? `${activeModel} (OpenAI-Compat)` : `${activeModel} (Auto-Selected)`
+      modelUsed: activeModel === modelName ? `${activeModel} (${tag})` : `${activeModel} (Auto-Selected)`
     };
   }
 
   async function fetchOpenAiModels({ baseUrl, apiKey, signal }) {
-    const clean = String(baseUrl || '').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '');
+    const clean = String(baseUrl || '').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '').replace(/\/messages$/, '');
     if (!isSafeHttpUrl(clean)) {
       throw new Error('Invalid Base URL. Must start with http:// or https://.');
     }
+    const isAnthropic = clean.toLowerCase().includes('anthropic.com');
     const modelsUrl = clean.endsWith('/models') ? clean : (clean.endsWith('/v1') ? `${clean}/models` : `${clean}/v1/models`);
     const headers = {};
-    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+    if (isAnthropic) {
+      if (apiKey) headers['x-api-key'] = apiKey;
+      headers['anthropic-version'] = '2023-06-01';
+      headers['anthropic-dangerous-direct-browser-access'] = 'true';
+    } else if (apiKey) {
+      headers.Authorization = `Bearer ${apiKey}`;
+    }
     const res = await fetch(modelsUrl, { method: 'GET', signal, headers });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data?.error?.message || `HTTP ${res.status} from ${modelsUrl}`);
     }
-    const blocked = ['whisper', 'tts', 'prompt-guard', 'safeguard', 'llama-guard', 'embed', 'rerank', 'moderation', 'dall-e', 'transcribe'];
+    const blocked = ['whisper', 'tts', 'prompt-guard', 'safeguard', 'llama-guard', 'embed', 'rerank', 'moderation', 'dall-e', 'transcribe', 'realtime', 'audio'];
     const ids = (Array.isArray(data?.data) ? data.data : [])
       .map((item) => String(item?.id || '').trim())
       .filter((id) => id && !blocked.some((b) => id.toLowerCase().includes(b)));
     const rank = (id) => {
       const l = id.toLowerCase();
-      if (l.includes('gpt-oss-120b')) return 0;
-      if (l.includes('qwen')) return 1;
+      if (l.includes('gpt-4.1-mini') || l.includes('gpt-5-mini') || l.includes('claude-sonnet') || l.includes('mistral-small') || l.includes('gpt-oss-120b')) return 0;
+      if (l.includes('claude-haiku') || l.includes('gpt-4.1') || l.includes('qwen')) return 1;
       if (l.includes('llama-4') || l.includes('llama-3.3')) return 2;
       if (l.includes('gpt-oss-20b')) return 3;
       if (l.includes('llama')) return 4;
@@ -786,20 +803,21 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       const sweeps = await runSweeps1And2(localHints, config, signal);
 
       // Step 2 (Single Combined AI Call): Fact-Pattern Issue Spotter + Sweep 3 + Synthesis
-      const combinedPrompt = buildSynthesisPrompt(query, config, localHints, sweeps);
       let synthRes;
       let groundingFallbackNote = '';
 
       if (provider === 'openai_compat') {
+        const compactPrompt = buildCompactSynthesisPrompt(query, config, sweeps);
         setPipelineStage('Step 2: Single-Call Analysis & Authority Synthesis', `Running ${oaiConfig.model} via ${oaiConfig.baseUrl}…`);
         synthRes = await callOpenAiCompatible({
           baseUrl: oaiConfig.baseUrl,
           modelName: oaiConfig.model,
           apiKey: oaiConfig.apiKey,
-          prompt: combinedPrompt,
+          prompt: compactPrompt,
           signal
         });
       } else {
+        const combinedPrompt = buildSynthesisPrompt(query, config, localHints, sweeps);
         const usePro = config.deepAnalysisPro && !sessionProBlocked;
         const targetModel = usePro ? PRO_MODEL : FLASH_MODEL;
         const attemptSearch = !sessionGroundingBlocked;
@@ -970,6 +988,25 @@ REQUIREMENTS:
    - Subsequent cases building on, qualifying, or creating exceptions for BOTH initial arguments and counter-arguments (e.g., on acceptance by silence, do not stop at *Felthouse v Bindley* — also examine acceptance by conduct / objective assent principles such as *Brogden v Metropolitan Railway Co* (1877) where relevant);
    - Recent 2000–present appellate/High Court cases reaffirming, applying, or distinguishing the principle.
 3. Merge and deduplicate authorities, rank strictly Tier 1 -> Tier 5, score currency, keep each case field to 1–3 crisp sentences, and cite every retrieved case in OSCOLA 4th Edition footnotes and tableOfCases.`;
+  }
+
+  function buildCompactSynthesisPrompt(query, config, sweeps) {
+    const tnaLines = sweeps.tnaEntries.length
+      ? sweeps.tnaEntries.slice(0, 4).map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}, ${e.published}) ${e.url}`).join('\n')
+      : 'None returned.';
+    const legLines = sweeps.legislationEntries.length
+      ? sweeps.legislationEntries.slice(0, 4).map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}) ${e.url}`).join('\n')
+      : 'None returned.';
+    return `Produce a complete English & Welsh Legal Research Pack JSON (including \`framing\`) for this scenario.
+
+SCENARIO: ${query}
+MODE: ${config.researchMode} | SCOPE: ${config.jurisdictionScope}
+TOGGLES: cases=${config.bailiiAndTna}, statutes=${config.legislationGovUk}, commentary=${config.openAccessCommentary}
+TNA CASES (2001+):
+${tnaLines}
+LEGISLATION.GOV.UK:
+${legLines}
+RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation alerts, 2 statutory queries, 2 common-law queries, 2-3 keywords). If cases=true, return 5-8 authorities covering foundational rule + qualifying/counter-argument precedents + 2000-present rulings, ranked Tier 1->5 (1-2 crisp sentences each). Include all cases in oscolaFootnotes ('.') and tableOfCases (no '.').`;
   }
 
   function setPipelineStage(title, detail) {
@@ -1520,6 +1557,26 @@ REQUIREMENTS:
     };
 
     el('apiProviderSelect').onchange = () => syncProviderVisibility(el('apiProviderSelect').value);
+    el('presetOpenAiBtn').onclick = () => {
+      el('openAiBaseUrlInput').value = 'https://api.openai.com/v1';
+      el('openAiModelInput').value = 'gpt-4.1-mini';
+      el('liveOpenAiModelsRow').innerHTML = '';
+    };
+    el('presetClaudeBtn').onclick = () => {
+      el('openAiBaseUrlInput').value = 'https://api.anthropic.com/v1';
+      el('openAiModelInput').value = 'claude-sonnet-5-5';
+      el('liveOpenAiModelsRow').innerHTML = '';
+    };
+    el('presetOpenRouterBtn').onclick = () => {
+      el('openAiBaseUrlInput').value = 'https://openrouter.ai/api/v1';
+      el('openAiModelInput').value = 'openai/gpt-4.1-mini';
+      el('liveOpenAiModelsRow').innerHTML = '';
+    };
+    el('presetMistralBtn').onclick = () => {
+      el('openAiBaseUrlInput').value = 'https://api.mistral.ai/v1';
+      el('openAiModelInput').value = 'mistral-small-latest';
+      el('liveOpenAiModelsRow').innerHTML = '';
+    };
     el('presetOllamaBtn').onclick = () => {
       el('openAiBaseUrlInput').value = 'http://localhost:11434/v1';
       el('openAiModelInput').value = 'llama3.1:8b';
