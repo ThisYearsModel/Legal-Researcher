@@ -14,17 +14,21 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.outlined.FactCheck
 import androidx.compose.material.icons.outlined.Gavel
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -45,10 +49,22 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.CaseAuthority
+import com.example.model.CitatorSignalStatus
+import com.example.model.CitatorVerificationResult
 import com.example.model.LegalResearchResult
+import com.example.ui.CitatorUiState
+import com.example.ui.theme.CautionCitatorBg
+import com.example.ui.theme.CautionCitatorBorder
+import com.example.ui.theme.CautionCitatorFg
+import com.example.ui.theme.ContextDependentBg
+import com.example.ui.theme.ContextDependentBorder
+import com.example.ui.theme.ContextDependentFg
 import com.example.ui.theme.LimitationAlertBg
 import com.example.ui.theme.LimitationAlertBorder
 import com.example.ui.theme.LimitationAlertFg
+import com.example.ui.theme.StrongAuthorityBg
+import com.example.ui.theme.StrongAuthorityBorder
+import com.example.ui.theme.StrongAuthorityFg
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -67,8 +83,9 @@ fun StructuredAnalysisTab(
         Surface(
             modifier = Modifier.fillMaxWidth(),
             color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            shape = MaterialTheme.shapes.medium
+            tonalElevation = 1.dp,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shape = MaterialTheme.shapes.large
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -152,8 +169,9 @@ fun StructuredAnalysisTab(
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                shape = MaterialTheme.shapes.medium
+                tonalElevation = 1.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = MaterialTheme.shapes.large
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -335,6 +353,9 @@ fun HierarchicalAuthoritiesTab(
     result: LegalResearchResult,
     onCopyOscola: (String) -> Unit,
     onEnableBailii: () -> Unit,
+    citatorStates: Map<String, CitatorUiState> = emptyMap(),
+    citatorKeyFor: (CaseAuthority) -> String = { "${it.caseName}|${it.oscolaCitation}" },
+    onCheckGoodLaw: (CaseAuthority) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -364,7 +385,9 @@ fun HierarchicalAuthoritiesTab(
             CaseAuthorityCard(
                 rank = index + 1,
                 caseItem = caseItem,
-                onCopyOscola = onCopyOscola
+                citatorState = citatorStates[citatorKeyFor(caseItem)],
+                onCopyOscola = onCopyOscola,
+                onCheckGoodLaw = { onCheckGoodLaw(caseItem) }
             )
         }
     }
@@ -375,7 +398,9 @@ fun HierarchicalAuthoritiesTab(
 private fun CaseAuthorityCard(
     rank: Int,
     caseItem: CaseAuthority,
-    onCopyOscola: (String) -> Unit
+    citatorState: CitatorUiState?,
+    onCopyOscola: (String) -> Unit,
+    onCheckGoodLaw: () -> Unit
 ) {
     val context = LocalContext.current
     var showFacts by rememberSaveable { mutableStateOf(false) }
@@ -387,8 +412,9 @@ private fun CaseAuthorityCard(
             .fillMaxWidth()
             .testTag("case_card_$rank"),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        shape = MaterialTheme.shapes.medium
+        tonalElevation = 1.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = MaterialTheme.shapes.large
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -410,10 +436,11 @@ private fun CaseAuthorityCard(
                 color = MaterialTheme.colorScheme.primary
             )
 
-            // Action Buttons: Copy OSCOLA + Clickable BAILII/TNA Link
-            Row(
+            // Action Buttons: Copy OSCOLA + Check Good Law + Clickable BAILII/TNA Link
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedButton(
                     onClick = { onCopyOscola(stripOscolaMarkdown(caseItem.oscolaCitation)) },
@@ -426,8 +453,30 @@ private fun CaseAuthorityCard(
                         contentDescription = null,
                         modifier = Modifier.size(16.dp)
                     )
-                    Spacer(modifier = Modifier.size(6.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(stringResource(R.string.action_copy_oscola))
+                }
+
+                FilledTonalButton(
+                    onClick = onCheckGoodLaw,
+                    enabled = citatorState !is CitatorUiState.Loading,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("check_good_law_button_$rank")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Verified,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        when (citatorState) {
+                            is CitatorUiState.Loading -> "Checking…"
+                            is CitatorUiState.Loaded -> "Re-check Law"
+                            else -> "Check Good Law"
+                        }
+                    )
                 }
 
                 if (caseItem.url.startsWith("http", ignoreCase = true)) {
@@ -442,9 +491,18 @@ private fun CaseAuthorityCard(
                             contentDescription = null,
                             modifier = Modifier.size(16.dp)
                         )
-                        Spacer(modifier = Modifier.size(6.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text("BAILII / TNA")
                     }
+                }
+            }
+
+            AnimatedVisibility(visible = citatorState != null) {
+                citatorState?.let { state ->
+                    CaseCitatorPanel(
+                        state = state,
+                        onOpenUrl = { url -> openVerifiedUrl(context, url) }
+                    )
                 }
             }
 
@@ -624,6 +682,171 @@ fun EmptyAuthoritiesCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CaseCitatorPanel(
+    state: CitatorUiState,
+    onOpenUrl: (String) -> Unit
+) {
+    when (state) {
+        is CitatorUiState.Loading -> {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                shape = MaterialTheme.shapes.small
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Checking Local Vault & TNA Reverse Citations (0 AI tokens)…",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+        }
+
+        is CitatorUiState.Error -> {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = CautionCitatorBg,
+                border = BorderStroke(1.dp, CautionCitatorBorder),
+                shape = MaterialTheme.shapes.small
+            ) {
+                Text(
+                    text = state.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = CautionCitatorFg,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
+
+        is CitatorUiState.Loaded -> {
+            val res: CitatorVerificationResult = state.result
+            val (bg, fg, border) = when (res.status) {
+                CitatorSignalStatus.APPLIED_OR_FOLLOWED,
+                CitatorSignalStatus.NO_ADVERSE_FOUND ->
+                    Triple(StrongAuthorityBg, StrongAuthorityFg, StrongAuthorityBorder)
+                CitatorSignalStatus.DISTINGUISHED_OR_QUALIFIED,
+                CitatorSignalStatus.CITED_NEUTRAL ->
+                    Triple(ContextDependentBg, ContextDependentFg, ContextDependentBorder)
+                CitatorSignalStatus.ADVERSE_SIGNAL_CAUTION ->
+                    Triple(CautionCitatorBg, CautionCitatorFg, CautionCitatorBorder)
+            }
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = bg.copy(alpha = 0.85f),
+                border = BorderStroke(1.dp, border),
+                shape = MaterialTheme.shapes.small
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Surface(
+                            color = fg,
+                            shape = MaterialTheme.shapes.extraSmall
+                        ) {
+                            Text(
+                                text = res.status.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = bg,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                        if (res.checkedOfflineFirst) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surface,
+                                shape = MaterialTheme.shapes.extraSmall
+                            ) {
+                                Text(
+                                    text = "Vault + TNA Verified (0 Tokens)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = res.summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = fg,
+                        fontWeight = FontWeight.Medium
+                    )
+
+                    res.citingCases.take(4).forEach { citing ->
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (citing.url.startsWith("http", ignoreCase = true)) {
+                                        Modifier.clickable { onOpenUrl(citing.url) }
+                                    } else {
+                                        Modifier
+                                    }
+                                ),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, border.copy(alpha = 0.7f)),
+                            shape = MaterialTheme.shapes.extraSmall
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${citing.treatmentTag} · ${citing.sourceLabel}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = fg,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    if (citing.publishedDate.isNotBlank()) {
+                                        Text(
+                                            text = citing.publishedDate.take(10),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = citing.title,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                if (citing.contextSnippet.isNotBlank()) {
+                                    Text(
+                                        text = citing.contextSnippet,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

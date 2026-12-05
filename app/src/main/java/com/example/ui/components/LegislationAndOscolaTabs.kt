@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,16 +12,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.HistoryEdu
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -36,7 +41,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.LegalResearchResult
+import com.example.ui.PointInTimeLookupState
 import com.example.ui.theme.BrassContainer
+import com.example.ui.theme.CautionCitatorBg
+import com.example.ui.theme.CautionCitatorBorder
+import com.example.ui.theme.CautionCitatorFg
 import com.example.ui.theme.StrongAuthorityBg
 import com.example.ui.theme.StrongAuthorityBorder
 import com.example.ui.theme.StrongAuthorityFg
@@ -47,6 +56,10 @@ fun ApplicableLegislationTab(
     result: LegalResearchResult,
     onCopyOscola: (String) -> Unit,
     onEnableLegislation: () -> Unit,
+    pointInTimeDate: String = "",
+    pointInTimeStates: Map<String, PointInTimeLookupState> = emptyMap(),
+    onLookupStatuteAtDate: (statuteUrl: String, date: String) -> Unit = { _, _ -> },
+    onOpenPointInTimeDialog: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -65,6 +78,48 @@ fun ApplicableLegislationTab(
             return
         }
 
+        // Point-in-time banner inside Legislation tab
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shape = MaterialTheme.shapes.medium
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.HistoryEdu,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = if (pointInTimeDate.isNotBlank()) {
+                            "Point-in-Time Snapshot: As at $pointInTimeDate"
+                        } else {
+                            "Showing current law · Set a date to inspect historical statute text"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                TextButton(
+                    onClick = onOpenPointInTimeDialog,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(if (pointInTimeDate.isNotBlank()) "Change Date" else "Set Date")
+                }
+            }
+        }
+
         if (result.statutes.isEmpty()) {
             EmptyAuthoritiesCard(
                 icon = Icons.Outlined.Description,
@@ -75,13 +130,18 @@ fun ApplicableLegislationTab(
         }
 
         result.statutes.forEachIndexed { idx, statute ->
+            val canFetchPit = pointInTimeDate.isNotBlank() &&
+                statute.url.contains("legislation.gov.uk", ignoreCase = true)
+            val pitState = if (canFetchPit) pointInTimeStates["${statute.url}|${pointInTimeDate.trim()}"] else null
+
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("statute_card_${idx + 1}"),
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                shape = MaterialTheme.shapes.medium
+                tonalElevation = 1.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = MaterialTheme.shapes.large
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -130,8 +190,9 @@ fun ApplicableLegislationTab(
                         )
                     }
 
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedButton(
                             onClick = { onCopyOscola(stripOscolaMarkdown(statute.oscolaCitation)) },
@@ -142,8 +203,32 @@ fun ApplicableLegislationTab(
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp)
                             )
-                            Spacer(modifier = Modifier.size(6.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text(stringResource(R.string.action_copy_oscola))
+                        }
+
+                        if (canFetchPit) {
+                            FilledTonalButton(
+                                onClick = { onLookupStatuteAtDate(statute.url, pointInTimeDate) },
+                                enabled = pitState !is PointInTimeLookupState.Loading,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("statute_pit_button_${idx + 1}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.HistoryEdu,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    if (pitState is PointInTimeLookupState.Loading) {
+                                        "Loading…"
+                                    } else {
+                                        "As at $pointInTimeDate"
+                                    }
+                                )
+                            }
                         }
 
                         if (statute.url.startsWith("http", ignoreCase = true)) {
@@ -156,9 +241,83 @@ fun ApplicableLegislationTab(
                                     contentDescription = null,
                                     modifier = Modifier.size(16.dp)
                                 )
-                                Spacer(modifier = Modifier.size(6.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
                                 Text("legislation.gov.uk")
                             }
+                        }
+                    }
+
+                    AnimatedVisibility(visible = pitState != null) {
+                        when (pitState) {
+                            is PointInTimeLookupState.Loading -> {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                    shape = MaterialTheme.shapes.small,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "Fetching historical CLML XML as at $pointInTimeDate (0 AI tokens)…",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                    }
+                                }
+                            }
+                            is PointInTimeLookupState.Error -> {
+                                Surface(
+                                    color = CautionCitatorBg,
+                                    border = BorderStroke(1.dp, CautionCitatorBorder),
+                                    shape = MaterialTheme.shapes.small,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = pitState.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = CautionCitatorFg,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
+                            is PointInTimeLookupState.Loaded -> {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    shape = MaterialTheme.shapes.small,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "CLML Snapshot as at ${pitState.date}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            TextButton(onClick = { openVerifiedUrl(context, pitState.url) }) {
+                                                Text("Open Historical")
+                                            }
+                                        }
+                                        Text(
+                                            text = pitState.excerpt.ifBlank { "Historical XML header retrieved; tap Open Historical for full text." },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+                            null -> Unit
                         }
                     }
                 }
@@ -205,8 +364,9 @@ fun CommentaryTab(
                     .fillMaxWidth()
                     .testTag("commentary_card_${idx + 1}"),
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                shape = MaterialTheme.shapes.medium
+                tonalElevation = 1.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = MaterialTheme.shapes.large
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),

@@ -4,13 +4,18 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -19,10 +24,14 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Balance
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Gavel
+import androidx.compose.material.icons.filled.HistoryEdu
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -30,16 +39,22 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.LibraryBooks
 import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -51,6 +66,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.AuthorityCurrencyStatus
@@ -127,29 +143,54 @@ fun openVerifiedUrl(context: Context, rawUrl: String) {
 
 @Composable
 fun DisclaimerBanner(modifier: Modifier = Modifier) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
     Surface(
-        modifier = modifier.fillMaxWidth(),
-        color = DisclaimerBannerBg,
-        border = BorderStroke(1.dp, DisclaimerBannerBorder)
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable { expanded = !expanded },
+        color = DisclaimerBannerBg.copy(alpha = 0.85f),
+        border = BorderStroke(0.5.dp, DisclaimerBannerBorder)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.Warning,
-                contentDescription = null,
-                tint = DisclaimerBannerFg,
-                modifier = Modifier
-                    .padding(top = 2.dp)
-                    .size(16.dp)
-            )
-            Text(
-                text = stringResource(R.string.disclaimer_banner_text),
-                style = MaterialTheme.typography.bodySmall,
-                color = DisclaimerBannerFg
-            )
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Info,
+                    contentDescription = null,
+                    tint = DisclaimerBannerFg,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = if (expanded) {
+                        "Verification Notice"
+                    } else {
+                        "AI research aid — always verify official law reports & citators"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = DisclaimerBannerFg,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "Collapse legal disclaimer" else "Expand legal disclaimer",
+                    tint = DisclaimerBannerFg,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            AnimatedVisibility(visible = expanded) {
+                Text(
+                    text = stringResource(R.string.disclaimer_banner_text),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = DisclaimerBannerFg,
+                    modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                )
+            }
         }
     }
 }
@@ -247,6 +288,7 @@ fun AuthorityCurrencyBadge(
 
 private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WorkspaceControlsContent(
     config: WorkspaceConfig,
@@ -255,6 +297,8 @@ fun WorkspaceControlsContent(
     onToggleBailii: (Boolean) -> Unit,
     onToggleLegislation: (Boolean) -> Unit,
     onToggleCommentary: (Boolean) -> Unit,
+    onToggleUkOfficial: (Boolean) -> Unit = {},
+    onSetPointInTimeDate: (String) -> Unit = {},
     onToggleDeepAnalysisPro: (Boolean) -> Unit,
     onOpenSkillsDialog: () -> Unit,
     modifier: Modifier = Modifier
@@ -512,6 +556,98 @@ fun WorkspaceControlsContent(
                 onCheckedChange = onToggleCommentary,
                 tag = "toggle_commentary"
             )
+            SourceToggleRow(
+                title = "UK Official Databases",
+                subtitle = "HMRC Manuals, Hansard debates (Pepper v Hart) & The Gazette",
+                icon = Icons.Default.AccountBalance,
+                checked = config.sourceToggles.ukOfficialDatabases,
+                onCheckedChange = onToggleUkOfficial,
+                tag = "toggle_uk_official_databases"
+            )
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+        // 4. Point-in-Time Historical Legislation Date (legislation.gov.uk/{YYYY-MM-DD}/data.xml)
+        var dateDraft by rememberSaveable(config.pointInTimeDate) { mutableStateOf(config.pointInTimeDate) }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.HistoryEdu,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "POINT-IN-TIME STATUTES (HISTORICAL)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.secondary
+                )
+            }
+            Text(
+                text = "Optionally fetch statute wording as in force on a specific date via legislation.gov.uk CLML XML (0 AI tokens).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            OutlinedTextField(
+                value = dateDraft,
+                onValueChange = { dateDraft = it.take(10) },
+                label = { Text("Date (YYYY-MM-DD) or blank for current") },
+                placeholder = { Text("e.g. 2020-01-31") },
+                singleLine = true,
+                trailingIcon = {
+                    if (dateDraft.isNotBlank() || config.pointInTimeDate.isNotBlank()) {
+                        TextButton(onClick = {
+                            dateDraft = ""
+                            onSetPointInTimeDate("")
+                        }) {
+                            Text("Clear")
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("point_in_time_date_input")
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                AssistChip(
+                    onClick = {
+                        dateDraft = ""
+                        onSetPointInTimeDate("")
+                    },
+                    label = { Text("Current") }
+                )
+                AssistChip(
+                    onClick = {
+                        dateDraft = "2020-01-31"
+                        onSetPointInTimeDate("2020-01-31")
+                    },
+                    label = { Text("2020-01-31 (Brexit)") }
+                )
+                AssistChip(
+                    onClick = {
+                        dateDraft = "2015-10-01"
+                        onSetPointInTimeDate("2015-10-01")
+                    },
+                    label = { Text("2015-10-01 (CRA)") }
+                )
+                if (dateDraft.trim().matches(Regex("^\\d{4}-\\d{2}-\\d{2}$")) &&
+                    dateDraft.trim() != config.pointInTimeDate
+                ) {
+                    OutlinedButton(
+                        onClick = { onSetPointInTimeDate(dateDraft.trim()) },
+                        modifier = Modifier.heightIn(min = 40.dp)
+                    ) {
+                        Text("Apply Date")
+                    }
+                }
+            }
         }
     }
 }

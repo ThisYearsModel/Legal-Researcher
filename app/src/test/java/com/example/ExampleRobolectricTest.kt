@@ -805,5 +805,158 @@ class ExampleRobolectricTest {
         assertTrue(formatted.contains("OpenRouter Free"))
         assertTrue(formatted.contains("3 live UK/EU feed & Local Corpus Vault match(es)"))
     }
+
+    @Test
+    fun `parseHansardJson and parseGazetteFeed parse Parliamentary debates and Gazette notices`() {
+        val client = FederatedAtomSearchClient()
+        val hansardJson = """
+            {
+              "Results": [
+                {
+                  "DebateSection": "Consumer Rights Bill",
+                  "MemberName": "Baroness Neville-Rolfe",
+                  "House": "Lords",
+                  "SittingDate": "2015-01-12T00:00:00",
+                  "ContributionTextFull": "<p>Clarifying transparency requirements under clause 62.</p>",
+                  "DebateSectionExtId": "abc-123"
+                }
+              ]
+            }
+        """.trimIndent()
+        val hansard = client.parseHansardJson(hansardJson)
+        assertEquals(1, hansard.size)
+        assertTrue(hansard[0].sweepSource.contains("Hansard"))
+        assertTrue(hansard[0].title.contains("Consumer Rights Bill"))
+        assertEquals("https://hansard.parliament.uk/Lords/2015-01-12/debates/abc-123", hansard[0].url)
+
+        val gazetteXml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <entry>
+                <title>Winding-Up Order: Acme Trading Ltd</title>
+                <link href="https://www.thegazette.co.uk/notice/4567890" rel="alternate"/>
+                <published>2025-02-01T09:00:00Z</published>
+                <summary>Notice of appointment of liquidator.</summary>
+              </entry>
+            </feed>
+        """.trimIndent()
+        val gazette = client.parseGazetteFeed(gazetteXml)
+        assertEquals(1, gazette.size)
+        assertEquals("The Gazette Official Notices", gazette[0].sweepSource)
+        assertEquals("https://www.thegazette.co.uk/notice/4567890", gazette[0].url)
+    }
+
+    @Test
+    fun `buildLegislationPointInTimeUrls formats historical legislation gov uk snapshot paths`() {
+        val client = FederatedAtomSearchClient()
+        val pair = client.buildLegislationPointInTimeUrls(
+            baseUrl = "https://www.legislation.gov.uk/ukpga/2015/15/contents",
+            date = "2020-01-31"
+        )
+        assertEquals("https://www.legislation.gov.uk/ukpga/2015/15/2020-01-31", pair?.first)
+        assertEquals("https://www.legislation.gov.uk/ukpga/2015/15/2020-01-31/data.xml", pair?.second)
+        assertEquals(null, client.buildLegislationPointInTimeUrls("https://www.legislation.gov.uk/ukpga/2015/15", "bad-date"))
+    }
+
+    @Test
+    fun `citator treatment classifier detects adverse, distinguished, and applied signals`() {
+        val client = FederatedAtomSearchClient()
+        assertEquals(3, client.classifyCitationContext("The court overruled [2015] UKSC 10 on this point.").second)
+        assertEquals(2, client.classifyCitationContext("Distinguished on its narrow contractual facts.").second)
+        assertEquals(1, client.classifyCitationContext("The Court of Appeal applied and followed the ratio.").second)
+
+        val status = client.resolveOverallCitatorStatus(
+            listOf(
+                com.example.model.CitatorCitingAuthority(
+                    title = "Later Case [2024] UKSC 2",
+                    url = "https://caselaw.nationalarchives.gov.uk/uksc/2024/2",
+                    sourceLabel = "TNA",
+                    publishedDate = "2024-01-01",
+                    treatmentTag = "Adverse / Overruled Signal",
+                    contextSnippet = "The Supreme Court overruled [2015] UKSC 10."
+                )
+            )
+        )
+        assertEquals(com.example.model.CitatorSignalStatus.ADVERSE_SIGNAL_CAUTION, status)
+    }
+
+    @Test
+    fun `localCorpus findReverseCitations locates citing rulings and excludes self`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = LocalCaseLawRepository.getInstance(context)
+        repo.clearCorpus(null)
+
+        repo.upsertRecords(
+            records = listOf(
+                com.example.model.LocalCaseLawRecord(
+                    docKey = "",
+                    corpusName = "Citator Test",
+                    title = "Target Co v Claim [2018] EWCA Civ 10",
+                    citation = "[2018] EWCA Civ 10",
+                    court = "Court of Appeal",
+                    decisionYear = 2018,
+                    fullTextExcerpt = "Original ruling in [2018] EWCA Civ 10.",
+                    citedCases = ""
+                ),
+                com.example.model.LocalCaseLawRecord(
+                    docKey = "",
+                    corpusName = "Citator Test",
+                    title = "Supreme Review v Respondent [2023] UKSC 22",
+                    citation = "[2023] UKSC 22",
+                    court = "UK Supreme Court",
+                    decisionYear = 2023,
+                    fullTextExcerpt = "In this appeal we applied [2018] EWCA Civ 10 when construing notice terms.",
+                    citedCases = "[2018] EWCA Civ 10"
+                )
+            ),
+            isUserCorpus = true
+        )
+
+        val citing = repo.findReverseCitations("[2018] EWCA Civ 10", maxResults = 4)
+        assertEquals(1, citing.size)
+        assertTrue(citing[0].title.contains("Supreme Review"))
+        assertTrue(citing[0].summary.contains("applied [2018] EWCA Civ 10", ignoreCase = true))
+        repo.clearCorpus(null)
+    }
+
+    @Test
+    fun `cache key and serializer preserve pointInTimeDate and ukOfficialDatabases`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = com.example.data.LegalResearchDatabase.getInstance(context)
+        val cacheRepo = com.example.data.ResearchCacheRepository(db.researchCacheDao())
+
+        val cfgA = WorkspaceConfig(
+            sourceToggles = SourceToggles(ukOfficialDatabases = true),
+            pointInTimeDate = "2020-01-31"
+        )
+        val cfgB = WorkspaceConfig(
+            sourceToggles = SourceToggles(ukOfficialDatabases = false),
+            pointInTimeDate = ""
+        )
+        assertFalse(cacheRepo.buildCacheKey("statutory cap", cfgA) == cacheRepo.buildCacheKey("statutory cap", cfgB))
+
+        val original = LegalResearchResult(
+            query = "Statutory cap test",
+            config = cfgA,
+            framing = IssueFraming(emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList()),
+            executiveSummary = "Summary",
+            analysisFrameworkLabel = "CLEO",
+            analysisSections = emptyList(),
+            proceduralAndLimitationNotes = "",
+            cases = emptyList(),
+            statutes = emptyList(),
+            commentary = emptyList(),
+            oscolaFootnotes = emptyList(),
+            tableOfCases = emptyList(),
+            tableOfLegislation = emptyList(),
+            webSearchQueriesExecuted = emptyList(),
+            groundingSources = emptyList(),
+            modelUsed = "Gemini"
+        )
+        val restored = ResearchResultSerializer.fromJson(ResearchResultSerializer.toJson(original), cachedAtMillis = 42L)
+        assertEquals("2020-01-31", restored.config.pointInTimeDate)
+        assertTrue(restored.config.sourceToggles.ukOfficialDatabases)
+    }
 }
+
 

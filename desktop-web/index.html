@@ -29,9 +29,10 @@
     </div>
   </header>
 
-  <div class="disclaimer-banner" role="note">
-    <strong>Notice:</strong> AI-assisted legal research tool. Always verify citations, subsequent judicial treatment, and statutory currency against official law reports before relying on them in court or formal academic submissions.
-  </div>
+  <details class="disclaimer-banner" role="note">
+    <summary><strong>Notice:</strong> AI-assisted E&amp;W legal research — verify citations &amp; subsequent treatment against official reports.</summary>
+    <p class="disclaimer-expanded">Always verify neutral citations, reverse-citation treatment, and statutory in-force dates against official law reports and legislation.gov.uk before relying on them in court or formal academic submissions.</p>
+  </details>
 
   <div class="workspace-shell">
     <aside id="sidebarControls" class="sidebar">
@@ -118,6 +119,25 @@
           </div>
           <input type="checkbox" id="toggleCommentary" checked />
         </label>
+        <label class="toggle-card">
+          <div>
+            <div class="toggle-title">UK Official Databases</div>
+            <div class="toggle-sub">HMRC Manuals, Hansard &amp; The Gazette</div>
+          </div>
+          <input type="checkbox" id="toggleUkOfficial" checked />
+        </label>
+      </div>
+
+      <div class="sidebar-section">
+        <h2 class="sidebar-heading">Point-in-Time Statutes</h2>
+        <div class="pit-sidebar-card">
+          <input id="pointInTimeDateInput" class="pit-input" type="text" placeholder="YYYY-MM-DD (blank = Current)" maxlength="10" aria-label="Point-in-Time Legislation Date YYYY-MM-DD" />
+          <div class="pit-preset-row">
+            <button class="chip-btn pit-preset-btn" type="button" data-pit="">Current</button>
+            <button class="chip-btn pit-preset-btn" type="button" data-pit="2020-01-31">2020-01-31 (Brexit)</button>
+            <button class="chip-btn pit-preset-btn" type="button" data-pit="2015-10-01">2015-10-01 (CRA)</button>
+          </div>
+        </div>
       </div>
 
       <div class="sidebar-section">
@@ -196,14 +216,33 @@
       </section>
 
       <section id="welcomeCard" class="card welcome-card">
-        <h3>Three-Sweep Federated English &amp; Welsh Research</h3>
-        <ul class="welcome-list">
-          <li><strong>Step 0 — Local Open Research Corpora (Searched FIRST):</strong> Searches imported open datasets (<code>lexlms/lex_files</code>, Cambridge Law Corpus, LegalDocML XML, JSONL/ZIP) &amp; locally cached rulings in <code>IndexedDB</code> for 0 tokens—automatically skipping redundant web grounding when &ge;3 local hits match.</li>
-          <li><strong>Step 1 — Fact-Pattern Issue Spotter:</strong> Extracts chronological material facts, triggered doctrines, Limitation Act 1980 flags, and 4 statutory/common-law search queries.</li>
-          <li><strong>Step 2 — Sweeps 1 &amp; 2 (TNA, GOV.UK, Judiciary &amp; legislation.gov.uk):</strong> Queries The National Archives Find Case Law Atom feed, GOV.UK Official Tribunals (Employment, Tax, Upper Tribunal), Courts &amp; Tribunals Judiciary, optional EUR-Lex, and <code>legislation.gov.uk</code>.</li>
-          <li><strong>Step 3 — Sweep 3 (BAILII &amp; Commentary):</strong> Grounds pre-2001 common law &amp; open-access commentary via free Tavily or Google Search, deduplicates, ranks Tier 1–5 <em>stare decisis</em>, and formats strict OSCOLA 4th Edition.</li>
-          <li><strong>Zero-Server BYOK &amp; Offline Cache:</strong> Keys stay in browser <code>localStorage</code> and completed packs + offline case corpora stay locally in <code>IndexedDB</code>.</li>
-        </ul>
+        <div class="welcome-header">
+          <span class="tag tag-brass">ZERO-SERVER BYOK · OFFLINE FIRST</span>
+          <h3>Federated English &amp; Welsh Research</h3>
+          <p class="muted-small">Searches your local Open Research Corpora first, then free UK official feeds, and synthesises OSCOLA 4th Edition authorities.</p>
+        </div>
+        <div class="welcome-grid">
+          <div class="welcome-tile">
+            <div class="welcome-tile-icon">📚</div>
+            <strong>Local Vault First</strong>
+            <p class="muted-small">Searches LexGLUE, Cambridge Law Corpus &amp; cached rulings in IndexedDB first to save tokens.</p>
+          </div>
+          <div class="welcome-tile">
+            <div class="welcome-tile-icon">⚖</div>
+            <strong>Live Case-Law Citator</strong>
+            <p class="muted-small">1-tap <em>Check Good Law</em> verifies subsequent applied, distinguished &amp; adverse TNA rulings.</p>
+          </div>
+          <div class="welcome-tile">
+            <div class="welcome-tile-icon">📜</div>
+            <strong>Point-in-Time Statutes</strong>
+            <p class="muted-small">Fetches historical <code>legislation.gov.uk</code> CLML XML wording at any chosen <code>YYYY-MM-DD</code> date.</p>
+          </div>
+          <div class="welcome-tile">
+            <div class="welcome-tile-icon">🏛</div>
+            <strong>HMRC, Hansard &amp; Gazette</strong>
+            <p class="muted-small">Pulls HMRC Internal Manuals, Hansard Parliamentary debates &amp; The Gazette statutory notices.</p>
+          </div>
+        </div>
       </section>
     </main>
   </div>

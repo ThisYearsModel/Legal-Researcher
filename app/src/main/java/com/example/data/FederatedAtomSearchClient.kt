@@ -2,6 +2,9 @@ package com.example.data
 
 import android.util.Log
 import android.util.Xml
+import com.example.model.CitatorCitingAuthority
+import com.example.model.CitatorSignalStatus
+import com.example.model.CitatorVerificationResult
 import com.example.model.FederatedFeedEntry
 import com.example.model.IssueFraming
 import com.example.model.JurisdictionScope
@@ -43,6 +46,10 @@ class FederatedAtomSearchClient {
         val govUkTribunalEntries: List<FederatedFeedEntry> = emptyList(),
         val judiciaryEntries: List<FederatedFeedEntry> = emptyList(),
         val eurLexEntries: List<FederatedFeedEntry> = emptyList(),
+        val hmrcEntries: List<FederatedFeedEntry> = emptyList(),
+        val hansardEntries: List<FederatedFeedEntry> = emptyList(),
+        val gazetteEntries: List<FederatedFeedEntry> = emptyList(),
+        val pointInTimeDateUsed: String = "",
         val skippedExternalGroundingForLocalSavings: Boolean = false
     )
 
@@ -172,12 +179,46 @@ class FederatedAtomSearchClient {
             async { emptyList() }
         }
 
+        val combinedSearchContext = (
+            framing.allFourQueries + framing.legalDoctrinesAndIssues + framing.statuteTitleKeywords
+            ).joinToString(" ").lowercase()
+
+        val hmrcDeferred = if (config.sourceToggles.ukOfficialDatabases && primaryQuery.isNotBlank() && shouldQueryHmrc(combinedSearchContext)) {
+            async(Dispatchers.IO) { fetchHmrcManuals(primaryQuery, corsProxyUrl) }
+        } else {
+            async { emptyList() }
+        }
+
+        val hansardDeferred = if (config.sourceToggles.ukOfficialDatabases && !hasFullLocalCoverage && primaryQuery.isNotBlank()) {
+            async(Dispatchers.IO) {
+                val hansardQuery = framing.statuteTitleKeywords.firstOrNull()?.takeIf { it.length >= 4 } ?: primaryQuery
+                fetchHansardDebates(hansardQuery, corsProxyUrl)
+            }
+        } else {
+            async { emptyList() }
+        }
+
+        val gazetteDeferred = if (config.sourceToggles.ukOfficialDatabases && primaryQuery.isNotBlank() && shouldQueryGazette(combinedSearchContext)) {
+            async(Dispatchers.IO) { fetchGazetteNotices(primaryQuery, corsProxyUrl) }
+        } else {
+            async { emptyList() }
+        }
+
         val sortedTna = tnaDeferred.await()
             .sortedByDescending { it.publishedOrUpdated }
         val govUkEntries = govUkDeferred.await()
         val judiciaryEntries = judiciaryDeferred.await()
         val eurLexEntries = eurLexDeferred.await()
-        val legEntries = legDeferred.await()
+        val rawLegEntries = legDeferred.await()
+        val validPitDate = config.pointInTimeDate.trim().takeIf { POINT_IN_TIME_DATE_REGEX.matches(it) }.orEmpty()
+        val legEntries = if (validPitDate.isNotEmpty() && rawLegEntries.isNotEmpty()) {
+            enrichLegislationAtPointInTime(rawLegEntries, validPitDate, corsProxyUrl)
+        } else {
+            rawLegEntries
+        }
+        val hmrcEntries = hmrcDeferred.await()
+        val hansardEntries = hansardDeferred.await()
+        val gazetteEntries = gazetteDeferred.await()
 
         val citedInTna = if (config.sourceToggles.bailiiAndTna && sortedTna.isNotEmpty() && !hasFullLocalCoverage) {
             sortedTna.take(2).map { entry ->
@@ -224,6 +265,10 @@ class FederatedAtomSearchClient {
             govUkTribunalEntries = govUkEntries,
             judiciaryEntries = judiciaryEntries,
             eurLexEntries = eurLexEntries,
+            hmrcEntries = hmrcEntries,
+            hansardEntries = hansardEntries,
+            gazetteEntries = gazetteEntries,
+            pointInTimeDateUsed = validPitDate,
             skippedExternalGroundingForLocalSavings = hasStrongLocalCoverage
         )
     }
@@ -552,6 +597,318 @@ class FederatedAtomSearchClient {
             }
             out
         }.getOrDefault(emptyList())
+    }
+
+    private fun shouldQueryHmrc(lowerText: String): Boolean {
+        val terms = listOf("tax", "hmrc", "ir35", "vat", "paye", "income", "capital gain", "inheritance", "stamp duty", "off-payroll", "itepa", "contractor", "self-employed", "employment status", "revenue")
+        return terms.any { it in lowerText }
+    }
+
+    private fun shouldQueryGazette(lowerText: String): Boolean {
+        val terms = listOf("insolvency", "bankrupt", "winding up", "winding-up", "liquidation", "liquidator", "administrator", "creditor", "statutory demand", "probate", "gazette", "dissolved", "receivership")
+        return terms.any { it in lowerText }
+    }
+
+    private fun fetchHmrcManuals(
+        query: String,
+        corsProxyUrl: String
+    ): List<FederatedFeedEntry> {
+        val cleaned = query.trim().take(75)
+        if (cleaned.isEmpty()) return emptyList()
+        val enc = URLEncoder.encode(cleaned, "UTF-8")
+        val url = "https://www.gov.uk/api/search.json?q=$enc&filter_format=hmrc_manual&filter_format=hmrc_manual_section&count=4"
+        val raw = executeGet(applyProxyIfConfigured(url, corsProxyUrl), "application/json") ?: return emptyList()
+        return parseGovUkSearchJson(raw, "HMRC Internal Manual (GOV.UK)").map {
+            it.copy(sweepSource = "HMRC Internal Manuals API")
+        }
+    }
+
+    private fun fetchHansardDebates(
+        query: String,
+        corsProxyUrl: String
+    ): List<FederatedFeedEntry> {
+        val cleaned = query.trim().take(70)
+        if (cleaned.isEmpty()) return emptyList()
+        val enc = URLEncoder.encode(cleaned, "UTF-8")
+        val url = "https://hansard-api.parliament.uk/search/contributions/Spoken.json?queryParameters.searchTerm=$enc&queryParameters.take=3&queryParameters.orderBy=SittingDateDesc"
+        val raw = executeGet(applyProxyIfConfigured(url, corsProxyUrl), "application/json") ?: return emptyList()
+        return parseHansardJson(raw)
+    }
+
+    internal fun parseHansardJson(jsonBody: String): List<FederatedFeedEntry> {
+        if (jsonBody.isBlank()) return emptyList()
+        return runCatching {
+            val trimmed = jsonBody.trim()
+            val arr = if (trimmed.startsWith("[")) {
+                JSONArray(trimmed)
+            } else {
+                val root = JSONObject(trimmed)
+                root.optJSONArray("Results") ?: root.optJSONArray("results") ?: return@runCatching emptyList()
+            }
+            val out = mutableListOf<FederatedFeedEntry>()
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val debateTitle = item.optString("DebateSection", "").ifBlank { item.optString("Title", "") }.trim()
+                val member = item.optString("MemberName", "").ifBlank { item.optString("AttributedTo", "") }.trim()
+                val house = item.optString("House", "").trim()
+                val date = item.optString("SittingDate", "").take(10)
+                val rawText = item.optString("ContributionTextFull", "")
+                    .ifBlank { item.optString("ContributionText", "") }
+                    .ifBlank { item.optString("Value", "") }
+                val cleanExcerpt = cleanHtmlTags(rawText).take(300)
+                val extId = item.optString("DebateSectionExtId", "").trim()
+                val rawUrl = item.optString("Url", "").trim()
+                val resolvedUrl = when {
+                    rawUrl.startsWith("http", ignoreCase = true) -> rawUrl
+                    extId.isNotBlank() && date.length == 10 ->
+                        "https://hansard.parliament.uk/${if (house.equals("Lords", true)) "Lords" else "Commons"}/$date/debates/$extId"
+                    else -> "https://hansard.parliament.uk/"
+                }
+                val title = listOfNotNull(
+                    debateTitle.takeIf { it.isNotBlank() },
+                    member.takeIf { it.isNotBlank() }?.let { "($it)" }
+                ).joinToString(" ").ifBlank { "Hansard Parliamentary Contribution" }
+                if (cleanExcerpt.isNotBlank() || debateTitle.isNotBlank()) {
+                    out += FederatedFeedEntry(
+                        sweepSource = "UK Parliament Hansard API (Pepper v Hart)",
+                        title = title,
+                        url = resolvedUrl,
+                        courtOrLegislationType = if (house.isNotBlank()) "Hansard · House of $house" else "UK Parliament Hansard",
+                        publishedOrUpdated = date,
+                        summary = cleanExcerpt
+                    )
+                }
+            }
+            out.take(3)
+        }.getOrDefault(emptyList())
+    }
+
+    private fun fetchGazetteNotices(
+        query: String,
+        corsProxyUrl: String
+    ): List<FederatedFeedEntry> {
+        val cleaned = query.trim().take(70)
+        if (cleaned.isEmpty()) return emptyList()
+        val enc = URLEncoder.encode(cleaned, "UTF-8")
+        val url = "https://www.thegazette.co.uk/all-notices/notice.data.feed?text=$enc"
+        val raw = executeGet(applyProxyIfConfigured(url, corsProxyUrl), "application/atom+xml, application/xml, text/xml")
+            ?: return emptyList()
+        return parseGazetteFeed(raw)
+    }
+
+    internal fun parseGazetteFeed(xmlBody: String): List<FederatedFeedEntry> {
+        if (xmlBody.isBlank()) return emptyList()
+        return parseAtomXml(
+            xml = xmlBody,
+            sweepSource = "The Gazette Official Notices",
+            defaultType = "Official Statutory Notice",
+            maxEntries = 3
+        )
+    }
+
+    internal fun buildLegislationPointInTimeUrls(baseUrl: String, date: String): Pair<String, String>? {
+        val cleanDate = date.trim()
+        if (!POINT_IN_TIME_DATE_REGEX.matches(cleanDate)) return null
+        val m = LEGISLATION_ACT_URL_REGEX.find(baseUrl.trim()) ?: return null
+        val type = m.groupValues[1]
+        val year = m.groupValues[2]
+        val number = m.groupValues[3]
+        val htmlUrl = "https://www.legislation.gov.uk/$type/$year/$number/$cleanDate"
+        val xmlUrl = "$htmlUrl/data.xml"
+        return htmlUrl to xmlUrl
+    }
+
+    private suspend fun enrichLegislationAtPointInTime(
+        entries: List<FederatedFeedEntry>,
+        date: String,
+        corsProxyUrl: String
+    ): List<FederatedFeedEntry> = coroutineScope {
+        entries.mapIndexed { idx, entry ->
+            if (idx >= 3) {
+                async { entry }
+            } else {
+                async(Dispatchers.IO) {
+                    val urls = buildLegislationPointInTimeUrls(entry.url, date) ?: return@async entry
+                    val xml = executeGet(applyProxyIfConfigured(urls.second, corsProxyUrl), "application/xml, text/xml")
+                    if (xml.isNullOrBlank()) {
+                        entry
+                    } else {
+                        val excerpt = cleanHtmlTags(xml).take(420)
+                        entry.copy(
+                            title = "${entry.title} [As at $date]",
+                            url = urls.first,
+                            publishedOrUpdated = date,
+                            summary = if (excerpt.isNotBlank()) "Point-in-time snapshot ($date): $excerpt" else entry.summary
+                        )
+                    }
+                }
+            }
+        }.awaitAll()
+    }
+
+    suspend fun fetchPointInTimeStatuteSnapshot(
+        statuteUrl: String,
+        date: String,
+        corsProxyUrl: String
+    ): Pair<String, String>? = withContext(Dispatchers.IO) {
+        val urls = buildLegislationPointInTimeUrls(statuteUrl, date) ?: return@withContext null
+        val xml = executeGet(applyProxyIfConfigured(urls.second, corsProxyUrl), "application/xml, text/xml")
+            ?: return@withContext null
+        val text = cleanHtmlTags(xml).take(1_600)
+        urls.first to text
+    }
+
+    suspend fun verifyCaseCitationTreatment(
+        caseName: String,
+        oscolaCitation: String,
+        corsProxyUrl: String,
+        localCorpusRepo: LocalCaseLawRepository? = null
+    ): CitatorVerificationResult = withContext(Dispatchers.IO) {
+        val neutralMatch = NEUTRAL_CITATION_FINDER.find(oscolaCitation)?.value?.trim()
+            ?: NEUTRAL_CITATION_FINDER.find(caseName)?.value?.trim()
+        val reportMatch = LAW_REPORT_CITATION_FINDER.find(oscolaCitation)?.value?.trim()
+        val cleanName = caseName.replace("*", "").trim()
+        val lookupNeedle = neutralMatch ?: reportMatch ?: cleanName.take(60)
+        val offlineChecked = localCorpusRepo != null
+
+        // 1. Offline Local Vault Reverse-Citations FIRST (0 network, 0 AI tokens)
+        val localHits = if (localCorpusRepo != null) {
+            val byCite = localCorpusRepo.findReverseCitations(lookupNeedle, maxResults = 4)
+            if (byCite.isNotEmpty() || cleanName.isBlank() || lookupNeedle.equals(cleanName, ignoreCase = true)) {
+                byCite
+            } else {
+                localCorpusRepo.findReverseCitations(cleanName.take(40), maxResults = 4)
+            }
+        } else {
+            emptyList()
+        }
+
+        // 2. Live TNA Find Case Law reverse-citation query (1,000 req / 5 mins free)
+        val queryParam = if (neutralMatch != null || reportMatch != null) {
+            "\"$lookupNeedle\""
+        } else {
+            lookupNeedle
+        }
+        val encoded = URLEncoder.encode(queryParam, "UTF-8")
+        val atomXml = executeGet(
+            applyProxyIfConfigured("https://caselaw.nationalarchives.gov.uk/atom.xml?query=$encoded", corsProxyUrl)
+        ).orEmpty()
+        val liveTnaHits = parseAtomXml(
+            xml = atomXml,
+            sweepSource = "TNA Reverse-Citation Lookup",
+            defaultType = "Judgment",
+            maxEntries = 6
+        ).filterNot { hit ->
+            val normHit = hit.title.lowercase()
+            val targetShort = cleanName.take(22).lowercase()
+            neutralMatch != null && normHit.startsWith(targetShort) && normHit.contains(neutralMatch.lowercase())
+        }
+
+        val citingAuthorities = mutableListOf<CitatorCitingAuthority>()
+        for (hit in localHits.take(3)) {
+            val (tag, _) = classifyCitationContext(hit.summary)
+            citingAuthorities += CitatorCitingAuthority(
+                title = hit.title,
+                url = hit.url,
+                sourceLabel = hit.sweepSource,
+                publishedDate = hit.publishedOrUpdated,
+                treatmentTag = tag,
+                contextSnippet = hit.summary
+            )
+        }
+
+        // Inspect XML context sentences for top 3 live TNA hits
+        val enrichedLive = coroutineScope {
+            liveTnaHits.take(4).map { hit ->
+                async(Dispatchers.IO) {
+                    var snippet = hit.summary
+                    if (hit.url.startsWith("https://caselaw.nationalarchives.gov.uk/", ignoreCase = true)) {
+                        val base = hit.url.trim().trimEnd('/')
+                        val xmlUrl = if (base.endsWith("/data.xml", true)) base else "$base/data.xml"
+                        val docXml = executeGet(applyProxyIfConfigured(xmlUrl, corsProxyUrl), "application/xml, text/xml")
+                        if (!docXml.isNullOrBlank()) {
+                            val plain = cleanHtmlTags(docXml)
+                            val needleForContext = neutralMatch ?: cleanName.substringBefore("[").trim().take(28)
+                            val idx = plain.indexOf(needleForContext, ignoreCase = true)
+                            if (idx >= 0) {
+                                val start = (idx - 100).coerceAtLeast(0)
+                                val end = (idx + needleForContext.length + 180).coerceAtMost(plain.length)
+                                snippet = "…${plain.substring(start, end).trim()}…"
+                            }
+                        }
+                    }
+                    val (tag, _) = classifyCitationContext(snippet)
+                    CitatorCitingAuthority(
+                        title = hit.title,
+                        url = hit.url,
+                        sourceLabel = "TNA Find Case Law (2001–Present)",
+                        publishedDate = hit.publishedOrUpdated,
+                        treatmentTag = tag,
+                        contextSnippet = snippet
+                    )
+                }
+            }.awaitAll()
+        }
+
+        val combinedCiting = (citingAuthorities + enrichedLive)
+            .distinctBy { it.url.ifBlank { it.title.lowercase() } }
+            .take(6)
+
+        val status = resolveOverallCitatorStatus(combinedCiting)
+        val summary = when {
+            combinedCiting.isEmpty() ->
+                "No subsequent TNA or Local Vault rulings matched \"$lookupNeedle\". Verify older pre-2001 reporters or recent appeals on BAILII."
+            status == CitatorSignalStatus.ADVERSE_SIGNAL_CAUTION ->
+                "Found ${combinedCiting.size} citing judgment(s) including adverse/overruling language near \"$lookupNeedle\". Review excerpts before relying."
+            status == CitatorSignalStatus.DISTINGUISHED_OR_QUALIFIED ->
+                "Found ${combinedCiting.size} citing judgment(s) including distinguishing/qualifying remarks on \"$lookupNeedle\"."
+            status == CitatorSignalStatus.APPLIED_OR_FOLLOWED ->
+                "Found ${combinedCiting.size} citing judgment(s) applying or following \"$lookupNeedle\" with no adverse TNA treatment detected."
+            else ->
+                "Found ${combinedCiting.size} citing judgment(s) referencing \"$lookupNeedle\" in TNA / Local Vault."
+        }
+
+        CitatorVerificationResult(
+            targetQuery = lookupNeedle,
+            status = status,
+            summary = summary,
+            citingCases = combinedCiting,
+            checkedOfflineFirst = offlineChecked
+        )
+    }
+
+    internal fun classifyCitationContext(snippet: String): Pair<String, Int> {
+        val lower = snippet.lowercase()
+        val adverse = listOf("overruled", "not followed", "declined to follow", "disapproved", "no longer good law", "doubted", "departed from", "per incuriam", "superseded")
+        val qualified = listOf("distinguished", "confined", "explained", "qualified", "questioned", "modified")
+        val positive = listOf("applied", "followed", "affirmed", "approved", "endorsed", "reaffirmed", "upheld")
+        return when {
+            adverse.any { it in lower } -> "Adverse / Overruled Signal" to 3
+            qualified.any { it in lower } -> "Distinguished / Qualified" to 2
+            positive.any { it in lower } -> "Applied / Followed" to 1
+            else -> "Cited" to 0
+        }
+    }
+
+    internal fun resolveOverallCitatorStatus(citingCases: List<CitatorCitingAuthority>): CitatorSignalStatus {
+        if (citingCases.isEmpty()) return CitatorSignalStatus.NO_ADVERSE_FOUND
+        val maxSeverity = citingCases.maxOfOrNull { classifyCitationContext(it.treatmentTag + " " + it.contextSnippet).second } ?: 0
+        return when (maxSeverity) {
+            3 -> CitatorSignalStatus.ADVERSE_SIGNAL_CAUTION
+            2 -> CitatorSignalStatus.DISTINGUISHED_OR_QUALIFIED
+            1 -> CitatorSignalStatus.APPLIED_OR_FOLLOWED
+            else -> CitatorSignalStatus.CITED_NEUTRAL
+        }
+    }
+
+    companion object {
+        private val POINT_IN_TIME_DATE_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
+        private val LEGISLATION_ACT_URL_REGEX = Regex(
+            """legislation\.gov\.uk/([a-z]+)/(\d{4})/(\d+)""",
+            RegexOption.IGNORE_CASE
+        )
+        private val NEUTRAL_CITATION_FINDER = Regex("""\[\d{4}]\s+[A-Z]{2,}(?:\s+[A-Za-z0-9()]+)?\s+\d+""")
+        private val LAW_REPORT_CITATION_FINDER = Regex("""(?:\[\d{4}]|\(\d{4}\))\s+(?:\d+\s+)?[A-Z][A-Za-z.\s]{1,12}\d+""")
     }
 
     private suspend fun runTavilyBailiiAndCommentarySearch(

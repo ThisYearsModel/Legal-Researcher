@@ -38,10 +38,11 @@ enum class JurisdictionScope(
 data class SourceToggles(
     val bailiiAndTna: Boolean = true,
     val legislationGovUk: Boolean = true,
-    val openAccessCommentary: Boolean = true
+    val openAccessCommentary: Boolean = true,
+    val ukOfficialDatabases: Boolean = true
 ) {
     val anyEnabled: Boolean
-        get() = bailiiAndTna || legislationGovUk || openAccessCommentary
+        get() = bailiiAndTna || legislationGovUk || openAccessCommentary || ukOfficialDatabases
 }
 
 enum class LegalPlaybook(
@@ -115,7 +116,8 @@ data class WorkspaceConfig(
     val playbook: LegalPlaybook = LegalPlaybook.GENERAL_RESEARCH,
     val activeSkillId: String = "",
     val activeSkillName: String = "",
-    val activeSkillInstructions: String = ""
+    val activeSkillInstructions: String = "",
+    val pointInTimeDate: String = ""
 ) {
     val activeLensLabel: String
         get() = activeSkillName.takeIf { it.isNotBlank() } ?: playbook.shortLabel
@@ -456,13 +458,38 @@ enum class PipelineStage(val title: String, val detail: String) {
     ),
     STAGE_B_FEDERATED_SWEEPS(
         title = "Step 0–2: Local Vault, UK Feeds & Statutes",
-        detail = "Searching Local Open Corpora FIRST (0 tokens), then TNA, GOV.UK Tribunals, Judiciary.uk, EUR-Lex & legislation.gov.uk..."
+        detail = "Searching Local Open Corpora FIRST (0 tokens), then TNA, GOV.UK Tribunals, Judiciary.uk, HMRC, Hansard, Gazette & legislation.gov.uk..."
     ),
     STAGE_C_GROUNDED_SYNTHESIS(
         title = "Step 3: Sweep 3 (BAILII & Commentary) + Precedent Audit",
         detail = "Synthesising authorities, checking pre-2001 BAILII & open-access commentary, ranking stare decisis & scoring currency..."
     )
 }
+
+enum class CitatorSignalStatus(val label: String) {
+    APPLIED_OR_FOLLOWED("APPLIED / GOOD LAW"),
+    DISTINGUISHED_OR_QUALIFIED("DISTINGUISHED / QUALIFIED"),
+    ADVERSE_SIGNAL_CAUTION("CAUTION — OVERRULED / DOUBTED SIGNAL"),
+    CITED_NEUTRAL("CITED IN LATER RULINGS"),
+    NO_ADVERSE_FOUND("NO ADVERSE TNA SIGNAL FOUND")
+}
+
+data class CitatorCitingAuthority(
+    val title: String,
+    val url: String,
+    val sourceLabel: String,
+    val publishedDate: String,
+    val treatmentTag: String,
+    val contextSnippet: String
+)
+
+data class CitatorVerificationResult(
+    val targetQuery: String,
+    val status: CitatorSignalStatus,
+    val summary: String,
+    val citingCases: List<CitatorCitingAuthority>,
+    val checkedOfflineFirst: Boolean = false
+)
 
 sealed interface ResearchUiState {
     data object Idle : ResearchUiState

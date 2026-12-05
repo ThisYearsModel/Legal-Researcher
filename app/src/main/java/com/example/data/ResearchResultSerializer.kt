@@ -29,9 +29,11 @@ object ResearchResultSerializer {
                 put("bailiiAndTna", result.config.sourceToggles.bailiiAndTna)
                 put("legislationGovUk", result.config.sourceToggles.legislationGovUk)
                 put("openAccessCommentary", result.config.sourceToggles.openAccessCommentary)
+                put("ukOfficialDatabases", result.config.sourceToggles.ukOfficialDatabases)
                 put("playbook", result.config.playbook.name)
                 put("activeSkillId", result.config.activeSkillId)
                 put("activeSkillName", result.config.activeSkillName)
+                put("pointInTimeDate", result.config.pointInTimeDate)
             })
             put("framing", JSONObject().apply {
                 put("chronologicalMaterialFacts", JSONArray(result.framing.chronologicalMaterialFacts))
@@ -133,12 +135,14 @@ object ResearchResultSerializer {
             sourceToggles = SourceToggles(
                 bailiiAndTna = cfgObj.optBoolean("bailiiAndTna", true),
                 legislationGovUk = cfgObj.optBoolean("legislationGovUk", true),
-                openAccessCommentary = cfgObj.optBoolean("openAccessCommentary", true)
+                openAccessCommentary = cfgObj.optBoolean("openAccessCommentary", true),
+                ukOfficialDatabases = cfgObj.optBoolean("ukOfficialDatabases", true)
             ),
             deepAnalysisPro = cfgObj.optBoolean("deepAnalysisPro", false),
             playbook = LegalPlaybook.fromStored(cfgObj.optCleanString("playbook")),
             activeSkillId = cfgObj.optCleanString("activeSkillId"),
-            activeSkillName = cfgObj.optCleanString("activeSkillName")
+            activeSkillName = cfgObj.optCleanString("activeSkillName"),
+            pointInTimeDate = cfgObj.optCleanString("pointInTimeDate")
         )
 
         val fObj = root.optJSONObject("framing") ?: JSONObject()

@@ -7,6 +7,7 @@ import com.example.model.AnalysisSection
 import com.example.model.AuthorityCurrencyStatus
 import com.example.model.ByokSettings
 import com.example.model.CaseAuthority
+import com.example.model.CitatorVerificationResult
 import com.example.model.CommentarySource
 import com.example.model.FederatedFeedEntry
 import com.example.model.GroundingSource
@@ -212,6 +213,9 @@ class LegalResearchRepository {
             bundle.govUkTribunalEntries +
             bundle.judiciaryEntries +
             bundle.eurLexEntries +
+            bundle.hmrcEntries +
+            bundle.hansardEntries +
+            bundle.gazetteEntries +
             bundle.legislationEntries +
             bundle.bailiiWebGroundingEntries
         return combined.distinctBy { entry ->
@@ -345,6 +349,28 @@ class LegalResearchRepository {
         sourceType = sourceType
     )
 
+    suspend fun verifyCaseCitationTreatment(
+        caseName: String,
+        oscolaCitation: String,
+        corsProxyUrl: String,
+        localCorpusRepo: LocalCaseLawRepository? = null
+    ): CitatorVerificationResult = atomClient.verifyCaseCitationTreatment(
+        caseName = caseName,
+        oscolaCitation = oscolaCitation,
+        corsProxyUrl = corsProxyUrl,
+        localCorpusRepo = localCorpusRepo
+    )
+
+    suspend fun fetchPointInTimeStatuteSnapshot(
+        statuteUrl: String,
+        date: String,
+        corsProxyUrl: String
+    ): Pair<String, String>? = atomClient.fetchPointInTimeStatuteSnapshot(
+        statuteUrl = statuteUrl,
+        date = date,
+        corsProxyUrl = corsProxyUrl
+    )
+
     suspend fun runSingleCallResearch(
         query: String,
         config: WorkspaceConfig,
@@ -354,6 +380,7 @@ class LegalResearchRepository {
         firebaseAvailable: Boolean = true
     ): LegalResearchResult {
         val extraEntries = sweepsBundle.govUkTribunalEntries + sweepsBundle.judiciaryEntries + sweepsBundle.eurLexEntries
+        val ukOfficialEntries = sweepsBundle.hmrcEntries + sweepsBundle.hansardEntries + sweepsBundle.gazetteEntries
         val fullPrompt = LegalSystemInstructions.buildSingleCallResearchPrompt(
             query = query,
             config = config,
@@ -363,7 +390,9 @@ class LegalResearchRepository {
             citedAuthoritiesInTna = sweepsBundle.citedAuthoritiesInTna,
             bailiiWebGroundingEntries = sweepsBundle.bailiiWebGroundingEntries,
             localCorpusEntries = sweepsBundle.localCorpusEntries,
-            extraTribunalAndJudiciaryEntries = extraEntries
+            extraTribunalAndJudiciaryEntries = extraEntries,
+            ukOfficialEntries = ukOfficialEntries,
+            pointInTimeDate = sweepsBundle.pointInTimeDateUsed
         )
         val compactPrompt = LegalSystemInstructions.buildCompactSingleCallPrompt(
             query = query,
@@ -373,7 +402,9 @@ class LegalResearchRepository {
             citedAuthoritiesInTna = sweepsBundle.citedAuthoritiesInTna,
             bailiiWebGroundingEntries = sweepsBundle.bailiiWebGroundingEntries,
             localCorpusEntries = sweepsBundle.localCorpusEntries,
-            extraTribunalAndJudiciaryEntries = extraEntries
+            extraTribunalAndJudiciaryEntries = extraEntries,
+            ukOfficialEntries = ukOfficialEntries,
+            pointInTimeDate = sweepsBundle.pointInTimeDateUsed
         )
         return executeResearchPrompt(
             fullPrompt = fullPrompt,
@@ -396,6 +427,7 @@ class LegalResearchRepository {
         firebaseAvailable: Boolean = true
     ): LegalResearchResult {
         val extraEntries = sweepsBundle.govUkTribunalEntries + sweepsBundle.judiciaryEntries + sweepsBundle.eurLexEntries
+        val ukOfficialEntries = sweepsBundle.hmrcEntries + sweepsBundle.hansardEntries + sweepsBundle.gazetteEntries
         val fullPrompt = LegalSystemInstructions.buildSweep3AndSynthesisPrompt(
             query = query,
             config = config,
@@ -405,7 +437,9 @@ class LegalResearchRepository {
             citedAuthoritiesInTna = sweepsBundle.citedAuthoritiesInTna,
             bailiiWebGroundingEntries = sweepsBundle.bailiiWebGroundingEntries,
             localCorpusEntries = sweepsBundle.localCorpusEntries,
-            extraTribunalAndJudiciaryEntries = extraEntries
+            extraTribunalAndJudiciaryEntries = extraEntries,
+            ukOfficialEntries = ukOfficialEntries,
+            pointInTimeDate = sweepsBundle.pointInTimeDateUsed
         )
         val compactPrompt = LegalSystemInstructions.buildCompactSingleCallPrompt(
             query = query,
@@ -415,7 +449,9 @@ class LegalResearchRepository {
             citedAuthoritiesInTna = sweepsBundle.citedAuthoritiesInTna,
             bailiiWebGroundingEntries = sweepsBundle.bailiiWebGroundingEntries,
             localCorpusEntries = sweepsBundle.localCorpusEntries,
-            extraTribunalAndJudiciaryEntries = extraEntries
+            extraTribunalAndJudiciaryEntries = extraEntries,
+            ukOfficialEntries = ukOfficialEntries,
+            pointInTimeDate = sweepsBundle.pointInTimeDateUsed
         )
         return executeResearchPrompt(
             fullPrompt = fullPrompt,
@@ -679,6 +715,9 @@ class LegalResearchRepository {
                 sweepsBundle.govUkTribunalEntries +
                 sweepsBundle.judiciaryEntries +
                 sweepsBundle.eurLexEntries +
+                sweepsBundle.hmrcEntries +
+                sweepsBundle.hansardEntries +
+                sweepsBundle.gazetteEntries +
                 sweepsBundle.legislationEntries +
                 sweepsBundle.bailiiWebGroundingEntries
             )

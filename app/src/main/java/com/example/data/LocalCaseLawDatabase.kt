@@ -33,7 +33,7 @@ import java.util.zip.ZipInputStream
 
 private const val TAG = "LocalCaseLawDB"
 private const val DB_NAME = "ew_local_case_law.db"
-private const val DB_VERSION = 1
+private const val DB_VERSION = 2
 
 class LocalCaseLawSqliteHelper(context: Context) :
     SQLiteOpenHelper(context.applicationContext, DB_NAME, null, DB_VERSION) {
@@ -73,6 +73,7 @@ class LocalCaseLawSqliteHelper(context: Context) :
                 court,
                 summary,
                 full_text_excerpt,
+                cited_cases,
                 tokenize=unicode61
             )
             """.trimIndent()
@@ -80,9 +81,32 @@ class LocalCaseLawSqliteHelper(context: Context) :
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        db.execSQL("DROP TABLE IF EXISTS case_law_fts")
-        db.execSQL("DROP TABLE IF EXISTS case_law_docs")
-        onCreate(db)
+        if (oldVersion < 2) {
+            db.execSQL("DROP TABLE IF EXISTS case_law_fts")
+            db.execSQL(
+                """
+                CREATE VIRTUAL TABLE IF NOT EXISTS case_law_fts USING fts4(
+                    title,
+                    citation,
+                    court,
+                    summary,
+                    full_text_excerpt,
+                    cited_cases,
+                    tokenize=unicode61
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                INSERT INTO case_law_fts(docid, title, citation, court, summary, full_text_excerpt, cited_cases)
+                SELECT id, title, citation, court, summary, full_text_excerpt, cited_cases FROM case_law_docs
+                """.trimIndent()
+            )
+        } else {
+            db.execSQL("DROP TABLE IF EXISTS case_law_fts")
+            db.execSQL("DROP TABLE IF EXISTS case_law_docs")
+            onCreate(db)
+        }
     }
 }
 
@@ -205,6 +229,7 @@ class LocalCaseLawRepository private constructor(private val appContext: Context
                         put("court", rec.court.trim().take(120))
                         put("summary", cleanSummary)
                         put("full_text_excerpt", cleanExcerpt)
+                        put("cited_cases", rec.citedCases.trim().take(600))
                     }
                     db.insert("case_law_fts", null, ftsValues)
                     inserted++
@@ -295,6 +320,74 @@ class LocalCaseLawRepository private constructor(private val appContext: Context
         runFtsQuery(broadExpr)
 
         hits.values.toList()
+    }
+
+    suspend fun findReverseCitations(
+        targetCitationOrName: String,
+        maxResults: Int = 6
+    ): List<FederatedFeedEntry> = withContext(Dispatchers.IO) {
+        val cleaned = targetCitationOrName.trim()
+        if (cleaned.length < 4) return@withContext emptyList()
+        val likeNeedle = "%${cleaned.lowercase()}%"
+        val db = helper.readableDatabase
+        val hits = linkedMapOf<String, FederatedFeedEntry>()
+        runCatching {
+            db.rawQuery(
+                """
+                SELECT doc_key, corpus_name, title, citation, court, decision_year,
+                       published_date, url, summary, full_text_excerpt, cited_cases, is_user_corpus
+                FROM case_law_docs
+                WHERE (LOWER(cited_cases) LIKE ? OR LOWER(full_text_excerpt) LIKE ?)
+                  AND LOWER(title) NOT LIKE ?
+                ORDER BY is_user_corpus DESC, decision_year DESC
+                LIMIT ?
+                """.trimIndent(),
+                arrayOf(likeNeedle, likeNeedle, "%${cleaned.take(24).lowercase()}%", maxResults.toString())
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val docKey = cursor.getString(0) ?: continue
+                    val corpusName = cursor.getString(1).orEmpty()
+                    val title = cursor.getString(2).orEmpty()
+                    val citation = cursor.getString(3).orEmpty()
+                    val court = cursor.getString(4).orEmpty()
+                    val year = cursor.getInt(5)
+                    val published = cursor.getString(6).orEmpty()
+                    val url = cursor.getString(7).orEmpty()
+                    val summary = cursor.getString(8).orEmpty()
+                    val excerpt = cursor.getString(9).orEmpty()
+                    val cited = cursor.getString(10).orEmpty()
+                    val isUser = cursor.getInt(11) == 1
+                    val displayTitle = if (citation.isNotBlank() && !title.contains(citation, ignoreCase = true)) {
+                        "$title ($citation)"
+                    } else {
+                        title
+                    }
+                    val contextSnippet = extractSentenceAroundNeedle(excerpt, cleaned)
+                        ?: summary.ifBlank { "Cites $cleaned${if (cited.isNotBlank()) " · Cited authorities: $cited" else ""}" }
+                    hits[docKey] = FederatedFeedEntry(
+                        sweepSource = if (isUser) "Local Open Corpus ($corpusName)" else "Local Cached Case Law ($corpusName)",
+                        title = displayTitle,
+                        url = url,
+                        courtOrLegislationType = court.ifBlank { "Offline Judgment" },
+                        publishedOrUpdated = published.ifBlank { if (year > 0) year.toString() else "" },
+                        summary = contextSnippet.take(320)
+                    )
+                }
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Reverse-citation lookup failed: ${err.message}")
+        }
+        hits.values.toList()
+    }
+
+    private fun extractSentenceAroundNeedle(text: String, needle: String): String? {
+        val idx = text.indexOf(needle, ignoreCase = true)
+        if (idx < 0) return null
+        val start = (idx - 110).coerceAtLeast(0)
+        val end = (idx + needle.length + 170).coerceAtMost(text.length)
+        val prefix = if (start > 0) "…" else ""
+        val suffix = if (end < text.length) "…" else ""
+        return "$prefix${text.substring(start, end).replace(Regex("\\s+"), " ").trim()}$suffix"
     }
 
     suspend fun clearCorpus(corpusName: String? = null) = withContext(Dispatchers.IO) {

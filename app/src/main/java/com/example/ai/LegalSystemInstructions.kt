@@ -326,7 +326,9 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         citedAuthoritiesInTna: List<String> = emptyList(),
         bailiiWebGroundingEntries: List<FederatedFeedEntry> = emptyList(),
         localCorpusEntries: List<FederatedFeedEntry> = emptyList(),
-        extraTribunalAndJudiciaryEntries: List<FederatedFeedEntry> = emptyList()
+        extraTribunalAndJudiciaryEntries: List<FederatedFeedEntry> = emptyList(),
+        ukOfficialEntries: List<FederatedFeedEntry> = emptyList(),
+        pointInTimeDate: String = ""
     ): String = buildString {
         appendLine("Execute SWEEP 3 (Local Open Corpora First -> TNA-First Authority Cascade -> Exhaust TNA -> Trace Cited Cases & Older Precedents on BAILII + Open-Access Commentary) and synthesise the full English & Welsh Legal Research Pack.")
         appendLine()
@@ -340,6 +342,9 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         appendLine("- Limitation Alerts: ${framing.limitationAlerts.joinToString("; ")}")
         appendLine("- Statutory Queries: ${framing.statutorySearchQueries.joinToString(" | ")}")
         appendLine("- Common-Law Queries: ${framing.commonLawSearchQueries.joinToString(" | ")}")
+        if (pointInTimeDate.isNotBlank()) {
+            appendLine("- Point-in-Time Legislation Snapshot Date: As at $pointInTimeDate")
+        }
         appendLine()
 
         if (localCorpusEntries.isNotEmpty()) {
@@ -372,6 +377,15 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
             appendLine()
         }
 
+        if (ukOfficialEntries.isNotEmpty()) {
+            appendLine("SWEEP 1C RESULTS — UK OFFICIAL DATABASES (HMRC MANUALS, HANSARD PARLIAMENT, THE GAZETTE):")
+            ukOfficialEntries.take(8).forEachIndexed { idx, entry ->
+                appendLine("${idx + 1}. ${entry.title} | Source: ${entry.sweepSource} (${entry.courtOrLegislationType}) | Date: ${entry.publishedOrUpdated} | URL: ${entry.url}")
+                if (entry.summary.isNotBlank()) appendLine("   Excerpt: ${entry.summary}")
+            }
+            appendLine()
+        }
+
         if (citedAuthoritiesInTna.isNotEmpty()) {
             appendLine("CASES CITED INSIDE NEWEST TNA AUTHORITIES (TRACE ON BAILII AFTER EXHAUSTING TNA):")
             citedAuthoritiesInTna.forEachIndexed { idx, cite ->
@@ -381,7 +395,12 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         }
 
         if (legislationFeedEntries.isNotEmpty()) {
-            appendLine("SWEEP 2 RESULTS — LEGISLATION.GOV.UK ATOM FEED:")
+            val legHeading = if (pointInTimeDate.isNotBlank()) {
+                "SWEEP 2 RESULTS — LEGISLATION.GOV.UK (POINT-IN-TIME AS AT $pointInTimeDate):"
+            } else {
+                "SWEEP 2 RESULTS — LEGISLATION.GOV.UK ATOM FEED:"
+            }
+            appendLine(legHeading)
             legislationFeedEntries.forEachIndexed { idx, entry ->
                 appendLine("${idx + 1}. ${entry.title} | Type: ${entry.courtOrLegislationType} | Date: ${entry.publishedOrUpdated} | URL: ${entry.url}")
                 if (entry.summary.isNotBlank()) appendLine("   Summary: ${entry.summary}")
@@ -450,6 +469,12 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
             else
                 "- Open-Access Commentary = OFF: Return [] for `commentary`."
         )
+        appendLine(
+            if (config.sourceToggles.ukOfficialDatabases)
+                "- UK Official Databases (HMRC Manuals, Hansard Parliamentary Debates, The Gazette) = ON: Incorporate any Sweep 1C HMRC guidance, Pepper v Hart statutory context, or Gazette notices where material."
+            else
+                "- UK Official Databases (HMRC Manuals, Hansard, The Gazette) = OFF."
+        )
         appendLine()
         appendLine("OSCOLA 4TH EDITION RULES:")
         appendLine("- Italicise case party names with single *asterisks* and plain 'v' without a full stop: *Carlill v Carbolic Smoke Ball Co* [1893] 1 QB 256 (CA).")
@@ -472,7 +497,9 @@ Prioritise Step 0 Local Open Corpora hits and newest binding or persuasive autho
         citedAuthoritiesInTna: List<String> = emptyList(),
         bailiiWebGroundingEntries: List<FederatedFeedEntry> = emptyList(),
         localCorpusEntries: List<FederatedFeedEntry> = emptyList(),
-        extraTribunalAndJudiciaryEntries: List<FederatedFeedEntry> = emptyList()
+        extraTribunalAndJudiciaryEntries: List<FederatedFeedEntry> = emptyList(),
+        ukOfficialEntries: List<FederatedFeedEntry> = emptyList(),
+        pointInTimeDate: String = ""
     ): String = buildString {
         appendLine("Perform BOTH (A) the FACT-TO-ISSUE SPOTTER inside `framing` AND (B) SWEEP 3 (Local Open Corpora First -> TNA-first newest authority -> BAILII backward-citation tracing + Open-Access Commentary) + full Research Pack synthesis in ONE JSON response.")
         appendLine()
@@ -490,7 +517,9 @@ Prioritise Step 0 Local Open Corpora hits and newest binding or persuasive autho
                 citedAuthoritiesInTna = citedAuthoritiesInTna,
                 bailiiWebGroundingEntries = bailiiWebGroundingEntries,
                 localCorpusEntries = localCorpusEntries,
-                extraTribunalAndJudiciaryEntries = extraTribunalAndJudiciaryEntries
+                extraTribunalAndJudiciaryEntries = extraTribunalAndJudiciaryEntries,
+                ukOfficialEntries = ukOfficialEntries,
+                pointInTimeDate = pointInTimeDate
             )
         )
         appendLine()
@@ -512,13 +541,15 @@ Prioritise Step 0 Local Open Corpora hits and newest binding or persuasive autho
         citedAuthoritiesInTna: List<String> = emptyList(),
         bailiiWebGroundingEntries: List<FederatedFeedEntry> = emptyList(),
         localCorpusEntries: List<FederatedFeedEntry> = emptyList(),
-        extraTribunalAndJudiciaryEntries: List<FederatedFeedEntry> = emptyList()
+        extraTribunalAndJudiciaryEntries: List<FederatedFeedEntry> = emptyList(),
+        ukOfficialEntries: List<FederatedFeedEntry> = emptyList(),
+        pointInTimeDate: String = ""
     ): String = buildString {
         appendLine("Produce a complete English & Welsh Legal Research Pack JSON (including `framing`) for this scenario.")
         appendLine()
         appendLine("SCENARIO: ${query.trim()}")
-        appendLine("MODE: ${config.researchMode.displayName} | SCOPE: ${config.jurisdictionScope.displayName}")
-        appendLine("TOGGLES: cases=${config.sourceToggles.bailiiAndTna}, statutes=${config.sourceToggles.legislationGovUk}, commentary=${config.sourceToggles.openAccessCommentary}")
+        appendLine("MODE: ${config.researchMode.displayName} | SCOPE: ${config.jurisdictionScope.displayName}${if (pointInTimeDate.isNotBlank()) " | STATUTES AS AT: $pointInTimeDate" else ""}")
+        appendLine("TOGGLES: cases=${config.sourceToggles.bailiiAndTna}, statutes=${config.sourceToggles.legislationGovUk}, commentary=${config.sourceToggles.openAccessCommentary}, ukOfficial=${config.sourceToggles.ukOfficialDatabases}")
 
         val compactLens = buildSpecialistLensBlock(config, maxCustomChars = 2_000)
         if (compactLens.isNotBlank()) {
@@ -544,6 +575,13 @@ Prioritise Step 0 Local Open Corpora hits and newest binding or persuasive autho
                 appendLine("${idx + 1}. ${e.title} (${e.courtOrLegislationType}, ${e.publishedOrUpdated}) ${e.url}")
             }
         }
+        if (ukOfficialEntries.isNotEmpty()) {
+            appendLine("UK OFFICIAL (HMRC MANUALS / HANSARD / GAZETTE):")
+            ukOfficialEntries.take(4).forEachIndexed { idx, e ->
+                appendLine("${idx + 1}. ${e.title} (${e.sweepSource}, ${e.publishedOrUpdated}) ${e.url}")
+                if (e.summary.isNotBlank()) appendLine("   ${e.summary.take(180)}")
+            }
+        }
         if (citedAuthoritiesInTna.isNotEmpty()) {
             appendLine("CASES CITED INSIDE TNA JUDGMENTS (TRACE ON BAILII):")
             citedAuthoritiesInTna.take(6).forEachIndexed { idx, cite ->
@@ -551,9 +589,12 @@ Prioritise Step 0 Local Open Corpora hits and newest binding or persuasive autho
             }
         }
         if (legislationFeedEntries.isNotEmpty()) {
-            appendLine("LEGISLATION.GOV.UK:")
+            appendLine("LEGISLATION.GOV.UK${if (pointInTimeDate.isNotBlank()) " (AS AT $pointInTimeDate)" else ""}:")
             legislationFeedEntries.take(4).forEachIndexed { idx, e ->
                 appendLine("${idx + 1}. ${e.title} (${e.courtOrLegislationType}) ${e.url}")
+                if (pointInTimeDate.isNotBlank() && e.summary.isNotBlank()) {
+                    appendLine("   ${e.summary.take(180)}")
+                }
             }
         }
         if (bailiiWebGroundingEntries.isNotEmpty()) {

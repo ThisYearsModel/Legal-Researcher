@@ -52,6 +52,8 @@ class WorkspacePreferencesRepository(private val context: Context) {
         val ENABLE_GEMINI_GROUNDING = booleanPreferencesKey("enable_gemini_search_grounding")
         val TAVILY_API_KEY = stringPreferencesKey("tavily_api_key")
         val PRIORITISE_LOCAL_CORPUS = booleanPreferencesKey("prioritise_local_corpus")
+        val SOURCE_UK_OFFICIAL_DATABASES = booleanPreferencesKey("source_uk_official_databases")
+        val POINT_IN_TIME_DATE = stringPreferencesKey("point_in_time_date")
     }
 
     val importedSkills: Flow<List<ImportedLegalSkill>> = context.workspaceDataStore.data.map { prefs ->
@@ -70,7 +72,8 @@ class WorkspacePreferencesRepository(private val context: Context) {
         val toggles = SourceToggles(
             bailiiAndTna = prefs[Keys.SOURCE_BAILII_TNA] ?: true,
             legislationGovUk = prefs[Keys.SOURCE_LEGISLATION] ?: true,
-            openAccessCommentary = prefs[Keys.SOURCE_COMMENTARY] ?: true
+            openAccessCommentary = prefs[Keys.SOURCE_COMMENTARY] ?: true,
+            ukOfficialDatabases = prefs[Keys.SOURCE_UK_OFFICIAL_DATABASES] ?: true
         )
 
         val playbook = LegalPlaybook.fromStored(prefs[Keys.LEGAL_PLAYBOOK])
@@ -86,7 +89,8 @@ class WorkspacePreferencesRepository(private val context: Context) {
             playbook = playbook,
             activeSkillId = activeSkill?.id.orEmpty(),
             activeSkillName = activeSkill?.name.orEmpty(),
-            activeSkillInstructions = activeSkill?.markdownBody.orEmpty()
+            activeSkillInstructions = activeSkill?.markdownBody.orEmpty(),
+            pointInTimeDate = prefs[Keys.POINT_IN_TIME_DATE].orEmpty().trim()
         )
     }
 
@@ -139,6 +143,18 @@ class WorkspacePreferencesRepository(private val context: Context) {
     suspend fun setOpenAccessCommentary(enabled: Boolean) {
         context.workspaceDataStore.edit { prefs ->
             prefs[Keys.SOURCE_COMMENTARY] = enabled
+        }
+    }
+
+    suspend fun setUkOfficialDatabases(enabled: Boolean) {
+        context.workspaceDataStore.edit { prefs ->
+            prefs[Keys.SOURCE_UK_OFFICIAL_DATABASES] = enabled
+        }
+    }
+
+    suspend fun setPointInTimeDate(date: String) {
+        context.workspaceDataStore.edit { prefs ->
+            prefs[Keys.POINT_IN_TIME_DATE] = date.trim()
         }
     }
 

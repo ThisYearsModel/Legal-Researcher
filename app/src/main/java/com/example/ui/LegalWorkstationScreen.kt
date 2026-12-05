@@ -7,6 +7,9 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -29,21 +32,24 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Balance
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.HistoryEdu
 import androidx.compose.material.icons.filled.LibraryBooks
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -60,12 +66,11 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDrawerState
@@ -78,7 +83,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
@@ -90,6 +97,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
 import com.example.model.ByokSettings
+import com.example.model.CaseAuthority
 import com.example.model.FederatedFeedEntry
 import com.example.model.LegalResearchResult
 import com.example.model.ResearchUiState
@@ -113,6 +121,8 @@ import com.example.ui.theme.CautionCitatorBg
 import com.example.ui.theme.CautionCitatorBorder
 import com.example.ui.theme.CautionCitatorFg
 import com.example.ui.theme.InnsNavy
+import com.example.ui.theme.InnsNavyDark
+import com.example.ui.theme.InnsNavyLight
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -131,6 +141,8 @@ fun LegalWorkstationScreen(
     val localCorpusSearchResults by viewModel.localCorpusSearchResults.collectAsStateWithLifecycle()
     val corpusBusy by viewModel.corpusBusy.collectAsStateWithLifecycle()
     val corpusStatusMessage by viewModel.corpusStatusMessage.collectAsStateWithLifecycle()
+    val citatorStates by viewModel.citatorStates.collectAsStateWithLifecycle()
+    val pointInTimeStates by viewModel.pointInTimeStates.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -142,6 +154,7 @@ fun LegalWorkstationScreen(
     var showSkillsModal by rememberSaveable { mutableStateOf(false) }
     var showLocalCorpusModal by rememberSaveable { mutableStateOf(false) }
     var showRecentSearchesSheet by rememberSaveable { mutableStateOf(false) }
+    var showPointInTimeDialog by rememberSaveable { mutableStateOf(false) }
     var pendingMarkdownExport by remember { mutableStateOf<String?>(null) }
 
     val loadDocumentLauncher = rememberLauncherForActivityResult(
@@ -255,6 +268,17 @@ fun LegalWorkstationScreen(
         )
     }
 
+    if (showPointInTimeDialog) {
+        PointInTimeDateDialog(
+            currentDate = config.pointInTimeDate,
+            onApply = { date ->
+                viewModel.setPointInTimeDate(date)
+                showPointInTimeDialog = false
+            },
+            onDismiss = { showPointInTimeDialog = false }
+        )
+    }
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isExpandedLayout = maxWidth >= 840.dp
 
@@ -267,34 +291,39 @@ fun LegalWorkstationScreen(
                 contentWindowInsets = WindowInsets.safeDrawing,
                 snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
                 topBar = {
-                    TopAppBar(
-                        colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = InnsNavy,
-                            titleContentColor = Color.White,
-                            navigationIconContentColor = Color.White,
-                            actionIconContentColor = Color.White
-                        ),
-                        navigationIcon = {
-                            if (showDrawerButton) {
-                                IconButton(
-                                    onClick = {
-                                        coroutineScope.launch { drawerState.open() }
-                                    },
-                                    modifier = Modifier.testTag("drawer_toggle_button")
-                                ) {
+                    Box(
+                        modifier = Modifier.background(
+                            Brush.horizontalGradient(listOf(InnsNavyDark, InnsNavy, InnsNavyLight))
+                        )
+                    ) {
+                        TopAppBar(
+                            colors = TopAppBarDefaults.topAppBarColors(
+                                containerColor = Color.Transparent,
+                                titleContentColor = Color.White,
+                                navigationIconContentColor = Color.White,
+                                actionIconContentColor = Color.White
+                            ),
+                            navigationIcon = {
+                                if (showDrawerButton) {
+                                    IconButton(
+                                        onClick = {
+                                            coroutineScope.launch { drawerState.open() }
+                                        },
+                                        modifier = Modifier.testTag("drawer_toggle_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Menu,
+                                            contentDescription = stringResource(R.string.cd_open_controls)
+                                        )
+                                    }
+                                } else {
                                     Icon(
-                                        imageVector = Icons.Default.Menu,
-                                        contentDescription = stringResource(R.string.cd_open_controls)
+                                        imageVector = Icons.Default.Balance,
+                                        contentDescription = null,
+                                        modifier = Modifier.padding(start = 16.dp, end = 8.dp)
                                     )
                                 }
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Default.Balance,
-                                    contentDescription = null,
-                                    modifier = Modifier.padding(start = 16.dp, end = 8.dp)
-                                )
-                            }
-                        },
+                            },
                         title = {
                             Column {
                                 Text(
@@ -383,6 +412,7 @@ fun LegalWorkstationScreen(
                             }
                         }
                     )
+                    }
                 }
             ) { innerPadding ->
                 Column(
@@ -396,16 +426,16 @@ fun LegalWorkstationScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .widthIn(max = 900.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                                .widthIn(max = 920.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            ActiveConfigSummaryBar(
+                            QuickWorkspaceRibbon(
                                 config = config,
                                 byok = byokSettings,
                                 firebaseAvailable = viewModel.isFirebaseAvailable,
@@ -415,7 +445,9 @@ fun LegalWorkstationScreen(
                                     coroutineScope.launch { drawerState.open() }
                                 },
                                 onOpenPlaybooks = { showSkillsModal = true },
-                                onOpenLocalCorpus = { showLocalCorpusModal = true }
+                                onOpenLocalCorpus = { showLocalCorpusModal = true },
+                                onOpenPointInTime = { showPointInTimeDialog = true },
+                                onOpenSettings = { showSettingsModal = true }
                             )
 
                             QueryInputCard(
@@ -479,6 +511,13 @@ fun LegalWorkstationScreen(
                                     TabbedResearchOutput(
                                         result = state.result,
                                         selectedTabIndex = selectedTabIndex,
+                                        citatorStates = citatorStates,
+                                        citatorKeyFor = viewModel::citatorKeyFor,
+                                        onCheckGoodLaw = viewModel::verifyCaseGoodLaw,
+                                        pointInTimeDate = config.pointInTimeDate,
+                                        pointInTimeStates = pointInTimeStates,
+                                        onLookupStatuteAtDate = viewModel::lookupStatuteAtDate,
+                                        onOpenPointInTimeDialog = { showPointInTimeDialog = true },
                                         onSelectTab = viewModel::selectTab,
                                         onRefreshLive = { viewModel.submitResearch(forceRefresh = true) },
                                         onCopyOscola = { citation ->
@@ -516,7 +555,7 @@ fun LegalWorkstationScreen(
                         .width(310.dp)
                         .fillMaxHeight(),
                     color = MaterialTheme.colorScheme.surfaceVariant,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
                     WorkspaceControlsContent(
                         config = config,
@@ -525,6 +564,8 @@ fun LegalWorkstationScreen(
                         onToggleBailii = viewModel::setBailiiAndTna,
                         onToggleLegislation = viewModel::setLegislationGovUk,
                         onToggleCommentary = viewModel::setOpenAccessCommentary,
+                        onToggleUkOfficial = viewModel::setUkOfficialDatabases,
+                        onSetPointInTimeDate = viewModel::setPointInTimeDate,
                         onToggleDeepAnalysisPro = viewModel::setDeepAnalysisPro,
                         onOpenSkillsDialog = { showSkillsModal = true },
                         modifier = Modifier.padding(top = 12.dp)
@@ -549,6 +590,8 @@ fun LegalWorkstationScreen(
                             onToggleBailii = viewModel::setBailiiAndTna,
                             onToggleLegislation = viewModel::setLegislationGovUk,
                             onToggleCommentary = viewModel::setOpenAccessCommentary,
+                            onToggleUkOfficial = viewModel::setUkOfficialDatabases,
+                            onSetPointInTimeDate = viewModel::setPointInTimeDate,
                             onToggleDeepAnalysisPro = viewModel::setDeepAnalysisPro,
                             onOpenSkillsDialog = {
                                 coroutineScope.launch { drawerState.close() }
@@ -564,9 +607,8 @@ fun LegalWorkstationScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ActiveConfigSummaryBar(
+private fun QuickWorkspaceRibbon(
     config: WorkspaceConfig,
     byok: ByokSettings,
     firebaseAvailable: Boolean,
@@ -574,99 +616,173 @@ private fun ActiveConfigSummaryBar(
     showConfigureAction: Boolean,
     onOpenControls: () -> Unit,
     onOpenPlaybooks: () -> Unit,
-    onOpenLocalCorpus: () -> Unit
+    onOpenLocalCorpus: () -> Unit,
+    onOpenPointInTime: () -> Unit,
+    onOpenSettings: () -> Unit
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        shape = MaterialTheme.shapes.small
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            FlowRow(
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                StatusPill(label = config.researchMode.shortLabel)
-                StatusPill(label = config.jurisdictionScope.shortLabel)
-                StatusPill(
-                    label = config.activeLensLabel,
-                    onClick = onOpenPlaybooks
-                )
-                StatusPill(
-                    label = if (byok.prioritiseLocalCorpus) {
-                        "Local Corpus Priority ($localCorpusCount)"
-                    } else {
-                        "Local Corpus ($localCorpusCount)"
-                    },
-                    onClick = onOpenLocalCorpus
-                )
-                StatusPill(
-                    label = when {
-                        byok.isOpenAiCompatibleActive -> "Unlimited Local"
-                        config.deepAnalysisPro -> "Pro Deep Analysis"
-                        else -> "Flash (Free/Fast)"
-                    }
-                )
-                val failoverChain = byok.buildEfficiencyFailoverChain()
-                val engineLabel = when {
-                    byok.autoFailoverEnabled && failoverChain.size > 1 ->
-                        "Auto-Failover (${failoverChain.size} keys · ${failoverChain.first().label})"
-                    byok.isOpenAiCompatibleActive -> "Custom · ${byok.openAiModel}"
-                    byok.isByokActive -> {
-                        val suffix = byok.apiKey.takeLast(4)
-                        if (suffix.isNotEmpty()) "BYOK ·••$suffix" else "BYOK Key Active"
-                    }
-                    failoverChain.isNotEmpty() -> failoverChain.first().label
-                    firebaseAvailable -> "Built-in Gemini"
-                    else -> "API Key / Ollama Needed (Tap ⚙)"
-                }
-                StatusPill(label = engineLabel)
-            }
-            if (showConfigureAction) {
-                OutlinedButton(
-                    onClick = onOpenControls,
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Tune,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Controls")
-                }
-            }
-        }
+    val failoverChain = byok.buildEfficiencyFailoverChain()
+    val engineLabel = when {
+        byok.autoFailoverEnabled && failoverChain.size > 1 ->
+            "Failover (${failoverChain.size} · ${failoverChain.first().label})"
+        byok.isOpenAiCompatibleActive -> "Local · ${byok.openAiModel}"
+        byok.isByokActive -> "Google AI BYOK"
+        failoverChain.isNotEmpty() -> failoverChain.first().label
+        firebaseAvailable -> "Built-in Gemini"
+        else -> "Setup Engine (⚙)"
     }
-}
 
-@Composable
-private fun StatusPill(
-    label: String,
-    onClick: (() -> Unit)? = null
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        shape = MaterialTheme.shapes.extraSmall,
-        modifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+        if (showConfigureAction) {
+            QuickRibbonPill(
+                label = "${config.researchMode.shortLabel} · ${config.jurisdictionScope.shortLabel}",
+                icon = Icons.Default.Tune,
+                highlighted = false,
+                onClick = onOpenControls
+            )
+        }
+        QuickRibbonPill(
+            label = config.activeLensLabel,
+            icon = Icons.Default.Extension,
+            highlighted = config.activeSkillName.isNotBlank() ||
+                config.playbook != com.example.model.LegalPlaybook.GENERAL_RESEARCH,
+            onClick = onOpenPlaybooks
+        )
+        QuickRibbonPill(
+            label = if (byok.prioritiseLocalCorpus) {
+                "Vault Priority ($localCorpusCount)"
+            } else {
+                "Vault ($localCorpusCount)"
+            },
+            icon = Icons.Default.LibraryBooks,
+            highlighted = localCorpusCount > 0 && byok.prioritiseLocalCorpus,
+            onClick = onOpenLocalCorpus
+        )
+        QuickRibbonPill(
+            label = if (config.pointInTimeDate.isNotBlank()) {
+                "As at ${config.pointInTimeDate}"
+            } else {
+                "Statutes: Current"
+            },
+            icon = Icons.Default.HistoryEdu,
+            highlighted = config.pointInTimeDate.isNotBlank(),
+            onClick = onOpenPointInTime
+        )
+        QuickRibbonPill(
+            label = engineLabel,
+            icon = Icons.Default.Settings,
+            highlighted = !firebaseAvailable && failoverChain.isEmpty(),
+            onClick = onOpenSettings
         )
     }
 }
 
+@Composable
+private fun QuickRibbonPill(
+    label: String,
+    icon: ImageVector,
+    highlighted: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = if (highlighted) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        border = BorderStroke(
+            1.dp,
+            if (highlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            else MaterialTheme.colorScheme.outlineVariant
+        ),
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier
+            .heightIn(min = 40.dp)
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (highlighted) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(15.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (highlighted) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PointInTimeDateDialog(
+    currentDate: String,
+    onApply: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var draft by rememberSaveable(currentDate) { mutableStateOf(currentDate) }
+    val cleanDraft = draft.trim()
+    val valid = cleanDraft.isEmpty() || Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(cleanDraft)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Point-in-Time Statutes") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Inspect UK & Welsh statutes as in force on a specific historical date via legislation.gov.uk/{YYYY-MM-DD}/data.xml (0 AI tokens).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it.take(10) },
+                    label = { Text("Snapshot Date (YYYY-MM-DD)") },
+                    placeholder = { Text("Leave blank for current law") },
+                    singleLine = true,
+                    isError = !valid,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    AssistChip(onClick = { draft = "" }, label = { Text("Current") })
+                    AssistChip(onClick = { draft = "2020-01-31" }, label = { Text("2020-01-31 (Brexit)") })
+                    AssistChip(onClick = { draft = "2015-10-01" }, label = { Text("2015-10-01 (CRA)") })
+                    AssistChip(onClick = { draft = "2022-12-01" }, label = { Text("2022-12-01 (Wales)") })
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { if (valid) onApply(cleanDraft) },
+                enabled = valid
+            ) {
+                Text("Apply")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
 @Composable
 private fun QueryInputCard(
     queryText: String,
@@ -682,26 +798,40 @@ private fun QueryInputCard(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        shape = MaterialTheme.shapes.medium
+        tonalElevation = 2.dp,
+        shadowElevation = 2.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = MaterialTheme.shapes.large
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = "Legal Story & Authority Query",
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.primary
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Legal Research Query",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                if (queryText.isNotBlank() && !isRunning) {
+                    TextButton(onClick = { onQueryChange("") }) {
+                        Text("Clear")
+                    }
+                }
+            }
 
             OutlinedTextField(
                 value = queryText,
                 onValueChange = onQueryChange,
                 label = { Text(stringResource(R.string.query_input_label)) },
                 placeholder = { Text(stringResource(R.string.query_input_placeholder)) },
-                minLines = 4,
+                minLines = 3,
                 maxLines = 8,
+                shape = MaterialTheme.shapes.medium,
                 trailingIcon = {
                     if (queryText.isNotEmpty() && !isRunning) {
                         IconButton(onClick = { onQueryChange("") }) {
@@ -717,35 +847,32 @@ private fun QueryInputCard(
                     .testTag("query_input_field")
             )
 
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "SAMPLE FACTUAL SCENARIOS",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    sampleScenarios.forEachIndexed { idx, scenario ->
-                        AssistChip(
-                            onClick = { onSelectScenario(scenario) },
-                            label = {
-                                Text(
-                                    text = scenario.title,
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Outlined.AutoAwesome,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            modifier = Modifier.testTag("sample_scenario_$idx")
-                        )
-                    }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                sampleScenarios.forEachIndexed { idx, scenario ->
+                    AssistChip(
+                        onClick = { onSelectScenario(scenario) },
+                        label = {
+                            Text(
+                                text = scenario.title,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.AutoAwesome,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        },
+                        modifier = Modifier.testTag("sample_scenario_$idx")
+                    )
                 }
             }
 
@@ -756,6 +883,7 @@ private fun QueryInputCard(
                 OutlinedButton(
                     onClick = onLoadDocument,
                     enabled = !isRunning,
+                    shape = MaterialTheme.shapes.medium,
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
@@ -772,6 +900,7 @@ private fun QueryInputCard(
                 OutlinedButton(
                     onClick = onOpenPlaybooks,
                     enabled = !isRunning,
+                    shape = MaterialTheme.shapes.medium,
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
@@ -790,13 +919,14 @@ private fun QueryInputCard(
             Button(
                 onClick = onSubmit,
                 enabled = !isRunning && queryText.isNotBlank(),
+                shape = MaterialTheme.shapes.medium,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 50.dp)
+                    .heightIn(min = 52.dp)
                     .testTag("research_authorities_button")
             ) {
                 Icon(
@@ -819,51 +949,97 @@ private fun WelcomeWorkstationCard() {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        shape = MaterialTheme.shapes.medium
+        tonalElevation = 1.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = MaterialTheme.shapes.large
     ) {
         Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = "Three-Sweep Federated Legal Research Pipeline",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.primary
+                text = "Zero-Token & Live UK Legal Workstation",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Bold
             )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            PipelineOverviewRow("Step 0 (Local Vault)", "Searches imported Open Research Corpora & cached rulings offline FIRST (0 tokens) and skips redundant external web grounding when sufficient hits exist.")
-            PipelineOverviewRow("Issue Spotter", "Extracts chronological facts, legal doctrines, Limitation Act flags & 4 queries.")
-            PipelineOverviewRow("Sweep 1 (TNA & Gov.uk)", "Fetches 2001–present official judgments from TNA, GOV.UK Tribunals (ET/Tax/UT), Judiciary.uk & optional EU law.")
-            PipelineOverviewRow("Sweep 2 (Legislation)", "Queries legislation.gov.uk for UK Acts, Senedd Acts (asc/anaw) & SIs.")
-            PipelineOverviewRow("Sweep 3 (BAILII)", "Grounds pre-2001 common-law landmarks & open-access UK commentary, then ranks stare decisis & OSCOLA.")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                CapabilityTile(
+                    icon = Icons.Default.LibraryBooks,
+                    title = "Local Vault First",
+                    detail = "Searches offline Open Corpora & SQLite FTS4 first (0 tokens).",
+                    modifier = Modifier.weight(1f)
+                )
+                CapabilityTile(
+                    icon = Icons.Default.Balance,
+                    title = "TNA · Tribunals · BAILII",
+                    detail = "2001–present TNA, GOV.UK Tribunals, Judiciary & BAILII lineage.",
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                CapabilityTile(
+                    icon = Icons.Default.AccountBalance,
+                    title = "HMRC · Hansard · Gazette",
+                    detail = "Free UK official manuals, Pepper v Hart debates & Point-in-Time Acts.",
+                    modifier = Modifier.weight(1f)
+                )
+                CapabilityTile(
+                    icon = Icons.Default.Verified,
+                    title = "Good-Law Citator",
+                    detail = "1-tap local & live TNA reverse-citation checks on every case card.",
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun PipelineOverviewRow(label: String, detail: String) {
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.Top
+private fun CapabilityTile(
+    icon: ImageVector,
+    title: String,
+    detail: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+        shape = MaterialTheme.shapes.medium
     ) {
-        Surface(
-            color = MaterialTheme.colorScheme.primaryContainer,
-            shape = MaterialTheme.shapes.extraSmall
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold
+                )
+            }
             Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                text = detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        Text(
-            text = detail,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
     }
 }
 
@@ -1110,6 +1286,13 @@ private fun ZeroTokenFeedFallbackCard(
 private fun TabbedResearchOutput(
     result: LegalResearchResult,
     selectedTabIndex: Int,
+    citatorStates: Map<String, CitatorUiState>,
+    citatorKeyFor: (CaseAuthority) -> String,
+    onCheckGoodLaw: (CaseAuthority) -> Unit,
+    pointInTimeDate: String,
+    pointInTimeStates: Map<String, PointInTimeLookupState>,
+    onLookupStatuteAtDate: (statuteUrl: String, date: String) -> Unit,
+    onOpenPointInTimeDialog: () -> Unit,
     onSelectTab: (Int) -> Unit,
     onRefreshLive: () -> Unit,
     onCopyOscola: (String) -> Unit,
@@ -1121,11 +1304,11 @@ private fun TabbedResearchOutput(
     onEnableCommentary: () -> Unit
 ) {
     val tabTitles = listOf(
-        "Legal Analysis",
+        "Analysis",
         "Authorities (${result.cases.size})",
         "Legislation (${result.statutes.size})",
         "Commentary (${result.commentary.size})",
-        "OSCOLA Tables"
+        "OSCOLA"
     )
 
     Column(
@@ -1133,29 +1316,48 @@ private fun TabbedResearchOutput(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Surface(
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            shape = MaterialTheme.shapes.small
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shape = MaterialTheme.shapes.medium
         ) {
-            ScrollableTabRow(
-                selectedTabIndex = selectedTabIndex,
-                containerColor = MaterialTheme.colorScheme.surface,
-                contentColor = MaterialTheme.colorScheme.primary,
-                edgePadding = 8.dp
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 tabTitles.forEachIndexed { index, title ->
-                    Tab(
-                        selected = selectedTabIndex == index,
-                        onClick = { onSelectTab(index) },
-                        modifier = Modifier.testTag("output_tab_$index"),
-                        text = {
+                    val selected = selectedTabIndex == index
+                    Surface(
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        },
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clickable { onSelectTab(index) }
+                            .testTag("output_tab_$index")
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                        ) {
                             Text(
                                 text = title,
                                 style = MaterialTheme.typography.labelLarge,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
                                 maxLines = 1
                             )
                         }
-                    )
+                    }
                 }
             }
         }
@@ -1168,12 +1370,19 @@ private fun TabbedResearchOutput(
             1 -> HierarchicalAuthoritiesTab(
                 result = result,
                 onCopyOscola = { citation -> onCopyOscola(stripOscolaMarkdown(citation)) },
-                onEnableBailii = onEnableBailii
+                onEnableBailii = onEnableBailii,
+                citatorStates = citatorStates,
+                citatorKeyFor = citatorKeyFor,
+                onCheckGoodLaw = onCheckGoodLaw
             )
             2 -> ApplicableLegislationTab(
                 result = result,
                 onCopyOscola = { citation -> onCopyOscola(stripOscolaMarkdown(citation)) },
-                onEnableLegislation = onEnableLegislation
+                onEnableLegislation = onEnableLegislation,
+                pointInTimeDate = pointInTimeDate,
+                pointInTimeStates = pointInTimeStates,
+                onLookupStatuteAtDate = onLookupStatuteAtDate,
+                onOpenPointInTimeDialog = onOpenPointInTimeDialog
             )
             3 -> CommentaryTab(
                 result = result,

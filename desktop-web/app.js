@@ -699,10 +699,12 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       config.bailiiAndTna,
       config.legislationGovUk,
       config.openAccessCommentary,
+      config.ukOfficialDatabases !== false,
       config.deepAnalysisPro,
       config.playbook || 'GENERAL_RESEARCH',
       config.activeSkillId || '',
-      (config.activeSkillInstructions || '').length
+      (config.activeSkillInstructions || '').length,
+      String(config.pointInTimeDate || '').trim()
     ].join('|');
     const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
     return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -824,12 +826,16 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     const scopeEl = document.querySelector('input[name="jurisdictionScope"]:checked');
     const playbook = el('playbookSelect')?.value || 'GENERAL_RESEARCH';
     const activeSkill = getActiveCustomSkill();
+    const rawPit = (el('pointInTimeDateInput')?.value || '').trim();
+    const pointInTimeDate = /^\d{4}-\d{2}-\d{2}$/.test(rawPit) ? rawPit : '';
     return {
       researchMode: modeEl ? modeEl.value : 'LAW_STUDENT',
       jurisdictionScope: scopeEl ? scopeEl.value : 'INCLUDE_PERSUASIVE',
       bailiiAndTna: el('toggleBailiiTna').checked,
       legislationGovUk: el('toggleLegislation').checked,
       openAccessCommentary: el('toggleCommentary').checked,
+      ukOfficialDatabases: el('toggleUkOfficial') ? el('toggleUkOfficial').checked : true,
+      pointInTimeDate,
       deepAnalysisPro: el('deepAnalysisToggle').checked,
       playbook,
       activeSkillId: activeSkill?.id || '',
@@ -847,6 +853,8 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       bailiiAndTna: cfg.bailiiAndTna,
       legislationGovUk: cfg.legislationGovUk,
       openAccessCommentary: cfg.openAccessCommentary,
+      ukOfficialDatabases: cfg.ukOfficialDatabases,
+      pointInTimeDate: (el('pointInTimeDateInput')?.value || '').trim(),
       deepAnalysisPro: cfg.deepAnalysisPro,
       playbook: cfg.playbook
     }));
@@ -867,6 +875,12 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       if (typeof saved.bailiiAndTna === 'boolean') el('toggleBailiiTna').checked = saved.bailiiAndTna;
       if (typeof saved.legislationGovUk === 'boolean') el('toggleLegislation').checked = saved.legislationGovUk;
       if (typeof saved.openAccessCommentary === 'boolean') el('toggleCommentary').checked = saved.openAccessCommentary;
+      if (typeof saved.ukOfficialDatabases === 'boolean' && el('toggleUkOfficial')) {
+        el('toggleUkOfficial').checked = saved.ukOfficialDatabases;
+      }
+      if (typeof saved.pointInTimeDate === 'string' && el('pointInTimeDateInput')) {
+        el('pointInTimeDateInput').value = saved.pointInTimeDate;
+      }
       if (typeof saved.deepAnalysisPro === 'boolean') el('deepAnalysisToggle').checked = saved.deepAnalysisPro;
       if (saved.playbook && LEGAL_PLAYBOOKS[saved.playbook]) el('playbookSelect').value = saved.playbook;
     } catch {
@@ -1392,6 +1406,295 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     }
   }
 
+  function shouldQueryHmrc(lowerText) {
+    const terms = ['tax', 'hmrc', 'ir35', 'vat', 'paye', 'income', 'capital gain', 'inheritance', 'stamp duty', 'off-payroll', 'itepa', 'contractor', 'self-employed', 'employment status', 'revenue'];
+    return terms.some((t) => lowerText.includes(t));
+  }
+
+  function shouldQueryGazette(lowerText) {
+    const terms = ['insolvency', 'bankrupt', 'winding up', 'winding-up', 'liquidation', 'liquidator', 'administrator', 'creditor', 'statutory demand', 'probate', 'gazette', 'dissolved', 'receivership'];
+    return terms.some((t) => lowerText.includes(t));
+  }
+
+  async function fetchHmrcManuals(query, proxy, signal) {
+    const cleaned = String(query || '').trim().slice(0, 75);
+    if (!cleaned) return [];
+    const url = `https://www.gov.uk/api/search.json?q=${encodeURIComponent(cleaned)}&filter_format=hmrc_manual&filter_format=hmrc_manual_section&count=4`;
+    try {
+      const res = await fetch(applyProxy(url, proxy), { signal, headers: { Accept: 'application/json' } }).catch(() => null);
+      if (!res || !res.ok) return [];
+      const json = await res.json().catch(() => null);
+      return json
+        ? parseGovUkSearchJson(json, 'HMRC Internal Manual (GOV.UK)').map((e) => ({ ...e, sweepSource: 'HMRC Internal Manuals API' }))
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function parseHansardJson(data) {
+    const arr = Array.isArray(data) ? data : (Array.isArray(data?.Results) ? data.Results : (Array.isArray(data?.results) ? data.results : []));
+    return arr
+      .map((item) => {
+        const debateTitle = String(item?.DebateSection || item?.Title || '').trim();
+        const member = String(item?.MemberName || item?.AttributedTo || '').trim();
+        const house = String(item?.House || '').trim();
+        const date = String(item?.SittingDate || '').slice(0, 10);
+        const rawText = String(item?.ContributionTextFull || item?.ContributionText || item?.Value || '');
+        const cleanExcerpt = rawText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300);
+        const extId = String(item?.DebateSectionExtId || '').trim();
+        const rawUrl = String(item?.Url || '').trim();
+        const resolvedUrl = isSafeHttpUrl(rawUrl)
+          ? rawUrl
+          : (extId && date.length === 10
+              ? `https://hansard.parliament.uk/${/^lords$/i.test(house) ? 'Lords' : 'Commons'}/${date}/debates/${extId}`
+              : 'https://hansard.parliament.uk/');
+        const title = [debateTitle, member ? `(${member})` : ''].filter(Boolean).join(' ').trim() || 'Hansard Parliamentary Contribution';
+        if (!cleanExcerpt && !debateTitle) return null;
+        return {
+          sweepSource: 'UK Parliament Hansard API (Pepper v Hart)',
+          title,
+          url: resolvedUrl,
+          courtOrType: house ? `Hansard · House of ${house}` : 'UK Parliament Hansard',
+          published: date,
+          summary: cleanExcerpt
+        };
+      })
+      .filter(Boolean)
+      .slice(0, 3);
+  }
+
+  async function fetchHansardDebates(query, proxy, signal) {
+    const cleaned = String(query || '').trim().slice(0, 70);
+    if (!cleaned) return [];
+    const url = `https://hansard-api.parliament.uk/search/contributions/Spoken.json?queryParameters.searchTerm=${encodeURIComponent(cleaned)}&queryParameters.take=3&queryParameters.orderBy=SittingDateDesc`;
+    try {
+      const res = await fetch(applyProxy(url, proxy), { signal, headers: { Accept: 'application/json' } }).catch(() => null);
+      if (!res || !res.ok) return [];
+      const json = await res.json().catch(() => null);
+      return json ? parseHansardJson(json) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async function fetchGazetteNotices(query, proxy, signal) {
+    const cleaned = String(query || '').trim().slice(0, 70);
+    if (!cleaned) return [];
+    const url = `https://www.thegazette.co.uk/all-notices/notice.data.feed?text=${encodeURIComponent(cleaned)}`;
+    return fetchFeedSafe(url, proxy, 'The Gazette Official Notices', 'Official Statutory Notice', 3, signal);
+  }
+
+  function buildLegislationPointInTimeUrls(baseUrl, date) {
+    const cleanDate = String(date || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) return null;
+    const m = String(baseUrl || '').trim().match(/legislation\.gov\.uk\/([a-z]+)\/(\d{4})\/(\d+)/i);
+    if (!m) return null;
+    const htmlUrl = `https://www.legislation.gov.uk/${m[1].toLowerCase()}/${m[2]}/${m[3]}/${cleanDate}`;
+    return { htmlUrl, xmlUrl: `${htmlUrl}/data.xml` };
+  }
+
+  async function enrichLegislationAtPointInTime(entries, date, proxy, signal) {
+    return Promise.all(
+      entries.map(async (entry, idx) => {
+        if (idx >= 3) return entry;
+        const urls = buildLegislationPointInTimeUrls(entry.url, date);
+        if (!urls) return entry;
+        try {
+          const res = await fetch(applyProxy(urls.xmlUrl, proxy), { signal, headers: { Accept: 'application/xml, text/xml' } }).catch(() => null);
+          if (!res || !res.ok) return entry;
+          const xml = await res.text();
+          const excerpt = xml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 420);
+          return {
+            ...entry,
+            title: `${entry.title} [As at ${date}]`,
+            url: urls.htmlUrl,
+            published: date,
+            summary: excerpt ? `Point-in-time snapshot (${date}): ${excerpt}` : entry.summary
+          };
+        } catch {
+          return entry;
+        }
+      })
+    );
+  }
+
+  async function fetchPointInTimeStatuteSnapshot(statuteUrl, date, proxy) {
+    const urls = buildLegislationPointInTimeUrls(statuteUrl, date);
+    if (!urls) return null;
+    try {
+      const res = await fetch(applyProxy(urls.xmlUrl, proxy), { headers: { Accept: 'application/xml, text/xml' } }).catch(() => null);
+      if (!res || !res.ok) return null;
+      const xml = await res.text();
+      const text = xml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 1600);
+      return { htmlUrl: urls.htmlUrl, excerpt: text };
+    } catch {
+      return null;
+    }
+  }
+
+  function classifyCitationContext(snippet) {
+    const lower = String(snippet || '').toLowerCase();
+    const adverse = ['overruled', 'not followed', 'declined to follow', 'disapproved', 'no longer good law', 'doubted', 'departed from', 'per incuriam', 'superseded'];
+    const qualified = ['distinguished', 'confined', 'explained', 'qualified', 'questioned', 'modified'];
+    const positive = ['applied', 'followed', 'affirmed', 'approved', 'endorsed', 'reaffirmed', 'upheld'];
+    if (adverse.some((t) => lower.includes(t))) return { tag: 'Adverse / Overruled Signal', severity: 3 };
+    if (qualified.some((t) => lower.includes(t))) return { tag: 'Distinguished / Qualified', severity: 2 };
+    if (positive.some((t) => lower.includes(t))) return { tag: 'Applied / Followed', severity: 1 };
+    return { tag: 'Cited', severity: 0 };
+  }
+
+  function resolveOverallCitatorStatus(citingCases) {
+    if (!citingCases.length) return { code: 'NO_ADVERSE_FOUND', label: 'NO ADVERSE TNA SIGNAL FOUND', tone: 'good' };
+    const maxSev = Math.max(...citingCases.map((c) => classifyCitationContext(`${c.treatmentTag} ${c.contextSnippet}`).severity));
+    if (maxSev >= 3) return { code: 'ADVERSE_SIGNAL_CAUTION', label: 'CAUTION — OVERRULED / DOUBTED SIGNAL', tone: 'adverse' };
+    if (maxSev === 2) return { code: 'DISTINGUISHED_OR_QUALIFIED', label: 'DISTINGUISHED / QUALIFIED', tone: 'warn' };
+    if (maxSev === 1) return { code: 'APPLIED_OR_FOLLOWED', label: 'APPLIED / GOOD LAW', tone: 'good' };
+    return { code: 'CITED_NEUTRAL', label: 'CITED IN LATER RULINGS', tone: 'neutral' };
+  }
+
+  async function findLocalReverseCitations(needle, maxResults = 4) {
+    const clean = String(needle || '').trim().toLowerCase();
+    if (clean.length < 4) return [];
+    try {
+      const db = await openCacheDb();
+      const rows = await new Promise((resolve) => {
+        const tx = db.transaction(DB_CORPUS_STORE, 'readonly');
+        const req = tx.objectStore(DB_CORPUS_STORE).getAll();
+        req.onsuccess = () => resolve(req.result || []);
+        req.onerror = () => resolve([]);
+      });
+      const selfPrefix = clean.slice(0, 24);
+      const matches = rows
+        .filter((r) => {
+          const titleLower = String(r.title || '').toLowerCase();
+          if (selfPrefix && titleLower.includes(selfPrefix)) return false;
+          const citedLower = String(r.citedCases || '').toLowerCase();
+          const excerptLower = String(r.fullTextExcerpt || '').toLowerCase();
+          return citedLower.includes(clean) || excerptLower.includes(clean);
+        })
+        .sort((a, b) => (Number(b.isUserCorpus) - Number(a.isUserCorpus)) || ((b.decisionYear || 0) - (a.decisionYear || 0)))
+        .slice(0, maxResults);
+
+      return matches.map((r) => {
+        const excerpt = String(r.fullTextExcerpt || '');
+        const idx = excerpt.toLowerCase().indexOf(clean);
+        const contextSnippet = idx >= 0
+          ? `${idx > 90 ? '…' : ''}${excerpt.slice(Math.max(0, idx - 90), Math.min(excerpt.length, idx + clean.length + 170)).trim()}…`
+          : (r.summary || `Cites ${needle}`);
+        return {
+          title: r.citation && !r.title.includes(r.citation) ? `${r.title} ${r.citation}` : r.title,
+          url: r.url || '',
+          sourceLabel: `Local Vault (${r.corpusName})`,
+          publishedDate: r.publishedDate || (r.decisionYear ? String(r.decisionYear) : ''),
+          contextSnippet
+        };
+      });
+    } catch {
+      return [];
+    }
+  }
+
+  async function verifyCaseCitationTreatment(caseItem) {
+    const oscolaCitation = String(caseItem?.oscolaCitation || '');
+    const cleanName = String(caseItem?.caseName || '').replace(/\*/g, '').trim();
+    const neutralMatch = oscolaCitation.match(/\[\d{4}]\s+[A-Z]{2,}(?:\s+[A-Za-z0-9()]+)?\s+\d+/)?.[0]
+      || cleanName.match(/\[\d{4}]\s+[A-Z]{2,}(?:\s+[A-Za-z0-9()]+)?\s+\d+/)?.[0]
+      || '';
+    const reportMatch = oscolaCitation.match(/(?:\[\d{4}]|\(\d{4}\))\s+(?:\d+\s+)?[A-Z][A-Za-z.\s]{1,12}\d+/)?.[0] || '';
+    const lookupNeedle = (neutralMatch || reportMatch || cleanName.slice(0, 60)).trim();
+    const proxy = getCorsProxy();
+
+    // 1. Offline Local Vault first
+    let localHits = await findLocalReverseCitations(lookupNeedle, 4);
+    if (!localHits.length && cleanName && lookupNeedle.toLowerCase() !== cleanName.toLowerCase()) {
+      localHits = await findLocalReverseCitations(cleanName.slice(0, 40), 4);
+    }
+
+    // 2. Live TNA Find Case Law Atom reverse-citation lookup
+    const queryParam = (neutralMatch || reportMatch) ? `"${lookupNeedle}"` : lookupNeedle;
+    const rawTna = await fetchFeedSafe(
+      `https://caselaw.nationalarchives.gov.uk/atom.xml?query=${encodeURIComponent(queryParam)}`,
+      proxy,
+      'TNA Reverse-Citation Lookup',
+      'Judgment',
+      6,
+      undefined
+    );
+    const filteredTna = rawTna.filter((hit) => {
+      if (!neutralMatch) return true;
+      const t = hit.title.toLowerCase();
+      return !(t.startsWith(cleanName.slice(0, 20).toLowerCase()) && t.includes(neutralMatch.toLowerCase()));
+    }).slice(0, 4);
+
+    const enrichedLive = await Promise.all(
+      filteredTna.map(async (hit) => {
+        let snippet = hit.summary || '';
+        if (/^https:\/\/caselaw\.nationalarchives\.gov\.uk\//i.test(hit.url)) {
+          const base = hit.url.replace(/\/+$/, '');
+          const xmlUrl = /\/data\.xml$/i.test(base) ? base : `${base}/data.xml`;
+          try {
+            const res = await fetch(applyProxy(xmlUrl, proxy), { headers: { Accept: 'application/xml, text/xml' } }).catch(() => null);
+            if (res && res.ok) {
+              const xml = await res.text();
+              const plain = xml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+              const needle = neutralMatch || cleanName.split('[')[0].trim().slice(0, 28);
+              const idx = plain.toLowerCase().indexOf(needle.toLowerCase());
+              if (idx >= 0) {
+                snippet = `…${plain.slice(Math.max(0, idx - 100), Math.min(plain.length, idx + needle.length + 180)).trim()}…`;
+              }
+            }
+          } catch {
+            // Keep Atom summary if XML inspection fails
+          }
+        }
+        const cls = classifyCitationContext(snippet);
+        return {
+          title: hit.title,
+          url: hit.url,
+          sourceLabel: 'TNA Find Case Law (2001–Present)',
+          publishedDate: hit.published || '',
+          treatmentTag: cls.tag,
+          contextSnippet: snippet
+        };
+      })
+    );
+
+    const localMapped = localHits.map((hit) => {
+      const cls = classifyCitationContext(hit.contextSnippet);
+      return {
+        ...hit,
+        treatmentTag: cls.tag
+      };
+    });
+
+    const seen = new Set();
+    const citingCases = [...localMapped, ...enrichedLive].filter((item) => {
+      const k = item.url || item.title.toLowerCase();
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    }).slice(0, 6);
+
+    const statusObj = resolveOverallCitatorStatus(citingCases);
+    const summary = !citingCases.length
+      ? `No subsequent TNA or Local Vault rulings matched "${lookupNeedle}". Verify older pre-2001 reporters on BAILII.`
+      : statusObj.code === 'ADVERSE_SIGNAL_CAUTION'
+        ? `Found ${citingCases.length} citing judgment(s) including adverse/overruling language near "${lookupNeedle}". Review excerpts before relying.`
+        : statusObj.code === 'DISTINGUISHED_OR_QUALIFIED'
+          ? `Found ${citingCases.length} citing judgment(s) including distinguishing/qualifying remarks on "${lookupNeedle}".`
+          : statusObj.code === 'APPLIED_OR_FOLLOWED'
+            ? `Found ${citingCases.length} citing judgment(s) applying or following "${lookupNeedle}" with no adverse TNA treatment detected.`
+            : `Found ${citingCases.length} citing judgment(s) referencing "${lookupNeedle}" in TNA / Local Vault.`;
+
+    return {
+      targetQuery: lookupNeedle,
+      status: statusObj,
+      summary,
+      citingCases
+    };
+  }
+
   async function syncLiveDatabaseToLocal(sourceType) {
     const proxy = getCorsProxy();
     const records = [];
@@ -1527,13 +1830,34 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         })
       : Promise.resolve([]);
 
-    const [tnaEntries, govUkTribunalEntries, judiciaryEntries, eurLexEntries, legislationEntries] = await Promise.all([
+    const combinedContext = [...allQueries, ...(framing.legalDoctrinesAndIssues || []), ...(framing.statuteTitleKeywords || [])].join(' ').toLowerCase();
+    const hmrcPromise = (config.ukOfficialDatabases !== false && primaryQuery && shouldQueryHmrc(combinedContext))
+      ? fetchHmrcManuals(primaryQuery, proxy, signal)
+      : Promise.resolve([]);
+    const hansardPromise = (config.ukOfficialDatabases !== false && !hasFullLocalCoverage && primaryQuery)
+      ? fetchHansardDebates((framing.statuteTitleKeywords?.[0]?.length >= 4 ? framing.statuteTitleKeywords[0] : primaryQuery), proxy, signal)
+      : Promise.resolve([]);
+    const gazettePromise = (config.ukOfficialDatabases !== false && primaryQuery && shouldQueryGazette(combinedContext))
+      ? fetchGazetteNotices(primaryQuery, proxy, signal)
+      : Promise.resolve([]);
+
+    const [tnaEntries, govUkTribunalEntries, judiciaryEntries, eurLexEntries, rawLegEntries, hmrcEntries, hansardEntries, gazetteEntries] = await Promise.all([
       tnaPromise,
       govUkPromise,
       judiciaryPromise,
       eurLexPromise,
-      legPromise
+      legPromise,
+      hmrcPromise,
+      hansardPromise,
+      gazettePromise
     ]);
+
+    const validPitDate = /^\d{4}-\d{2}-\d{2}$/.test(String(config.pointInTimeDate || '').trim())
+      ? String(config.pointInTimeDate).trim()
+      : '';
+    const legislationEntries = (validPitDate && rawLegEntries.length)
+      ? await enrichLegislationAtPointInTime(rawLegEntries, validPitDate, proxy, signal)
+      : rawLegEntries;
 
     const citedInTna = (config.bailiiAndTna && tnaEntries.length && !hasFullLocalCoverage)
       ? Array.from(new Set(
@@ -1590,7 +1914,11 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       govUkTribunalEntries,
       judiciaryEntries,
       eurLexEntries,
+      hmrcEntries,
+      hansardEntries,
+      gazetteEntries,
       legislationEntries,
+      pointInTimeDateUsed: validPitDate,
       citedInTna,
       bailiiWebEntries,
       tavilyQueries,
@@ -1954,7 +2282,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     }
 
     const config = getConfig();
-    if (!config.bailiiAndTna && !config.legislationGovUk && !config.openAccessCommentary) {
+    if (!config.bailiiAndTna && !config.legislationGovUk && !config.openAccessCommentary && !config.ukOfficialDatabases) {
       showError('Enable at least one research source in the left sidebar.');
       return;
     }
@@ -2165,6 +2493,9 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         ...(sweeps.govUkTribunalEntries || []),
         ...(sweeps.judiciaryEntries || []),
         ...(sweeps.eurLexEntries || []),
+        ...(sweeps.hmrcEntries || []),
+        ...(sweeps.hansardEntries || []),
+        ...(sweeps.gazetteEntries || []),
         ...sweeps.legislationEntries,
         ...(sweeps.bailiiWebEntries || [])
       ]
@@ -2260,8 +2591,17 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     const extraLines = extraTribunalEntries.length
       ? `\nGOV.UK TRIBUNALS, COURTS & TRIBUNALS JUDICIARY & RETAINED EU FEEDS:\n${extraTribunalEntries.slice(0, 8).map((e, i) => `${i + 1}. [${e.sweepSource}] ${e.title} (${e.courtOrType}, ${e.published}) — ${e.url}`).join('\n')}\n`
       : '';
+    const ukOfficialEntries = [
+      ...(sweeps.hmrcEntries || []),
+      ...(sweeps.hansardEntries || []),
+      ...(sweeps.gazetteEntries || [])
+    ];
+    const ukOfficialLines = ukOfficialEntries.length
+      ? `\nHMRC MANUALS, UK PARLIAMENT HANSARD (PEPPER v HART) & THE GAZETTE OFFICIAL NOTICES:\n${ukOfficialEntries.slice(0, 6).map((e, i) => `${i + 1}. [${e.sweepSource}] ${e.title} (${e.courtOrType}, ${e.published}) — ${e.url}${e.summary ? `\n   Excerpt: ${e.summary.slice(0, 200)}` : ''}`).join('\n')}\n`
+      : '';
+    const pitLabel = sweeps.pointInTimeDateUsed ? ` (HISTORICAL SNAPSHOT AS AT ${sweeps.pointInTimeDateUsed})` : '';
     const legLines = sweeps.legislationEntries.length
-      ? sweeps.legislationEntries.map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}) — ${e.url}`).join('\n')
+      ? sweeps.legislationEntries.map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}) — ${e.url}${e.summary ? `\n   Snapshot: ${e.summary.slice(0, 220)}` : ''}`).join('\n')
       : 'None returned directly from Atom; check legislation.gov.uk.';
     const bailiiLines = (sweeps.bailiiWebEntries || []).length
       ? `\nSWEEP 3 LIVE RESULTS — BAILII & UK LEGAL WEB GROUNDING (TAVILY FREE SEARCH):\n${sweeps.bailiiWebEntries.slice(0, 8).map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}) — ${e.url}${e.summary ? `\n   Excerpt: ${e.summary}` : ''}`).join('\n')}\n`
@@ -2279,15 +2619,15 @@ LOCAL FEED HINTS:
 ${localLines}
 SWEEP 1 (TNA FIND CASE LAW 2001–PRESENT, SORTED NEWEST-FIRST — PRIORITISE THESE FIRST):
 ${tnaLines}
-${citedLines}${extraLines}
-SWEEP 2 (LEGISLATION.GOV.UK):
+${citedLines}${extraLines}${ukOfficialLines}
+SWEEP 2 (LEGISLATION.GOV.UK${pitLabel}):
 ${legLines}
 ${bailiiLines}
 
 MODE: ${config.researchMode} (${config.researchMode === 'LAW_STUDENT' ? 'CLEO/IRAC explicitly weighing initial arguments against counter-arguments led by newest TNA authorities and traced BAILII lineage, plus dissents, policy tensions & academic critique' : 'Executive merits led by newest TNA rulings, CPR & Limitation Act 1980 alerts, distinguishing risks & counter-arguments weighing traced BAILII precedents & skeleton points'})
 JURISDICTION: ${config.jurisdictionScope}
-SOURCE TOGGLES: cases=${config.bailiiAndTna}, statutes=${config.legislationGovUk}, commentary=${config.openAccessCommentary}
-${lensBlock ? `\n${lensBlock}\n` : ''}
+SOURCE TOGGLES: cases=${config.bailiiAndTna}, statutes=${config.legislationGovUk}, commentary=${config.openAccessCommentary}, ukOfficial=${config.ukOfficialDatabases !== false}
+${sweeps.pointInTimeDateUsed ? `STATUTE POINT-IN-TIME TARGET DATE: ${sweeps.pointInTimeDateUsed} (evaluate statutory provisions as in force on this date and cite this snapshot in inForceStatus where applicable).\n` : ''}${lensBlock ? `\n${lensBlock}\n` : ''}
 REQUIREMENTS:
 1. Populate \`framing\`: 3–6 chronologicalMaterialFacts, legalDoctrinesAndIssues, causesOfActionAndProtections, limitationAlerts, EXACTLY 2 statutorySearchQueries, EXACTLY 2 commonLawSearchQueries, and 2–3 statuteTitleKeywords.
 2. LOCAL CORPORA FIRST + TNA-FIRST AUTHORITY CASCADE & BAILII LINEAGE TRACING: Do NOT lead with 19th-century or pre-2001 authorities when newer TNA or local corpus rulings exist. If cases=true, retrieve 6 to 12 cases total (at least 2–4 distinct cases per triggered legal issue) following this order:
@@ -2316,6 +2656,15 @@ REQUIREMENTS:
     const extraLines = extraTribunalEntries.length
       ? `\nGOV.UK / JUDICIARY / RETAINED EU:\n${extraTribunalEntries.slice(0, 5).map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}, ${e.published}) ${e.url}`).join('\n')}`
       : '';
+    const ukOfficialEntries = [
+      ...(sweeps.hmrcEntries || []),
+      ...(sweeps.hansardEntries || []),
+      ...(sweeps.gazetteEntries || [])
+    ];
+    const ukOfficialLines = ukOfficialEntries.length
+      ? `\nHMRC / HANSARD / GAZETTE:\n${ukOfficialEntries.slice(0, 4).map((e, i) => `${i + 1}. [${e.sweepSource}] ${e.title} ${e.url}`).join('\n')}`
+      : '';
+    const pitLabel = sweeps.pointInTimeDateUsed ? ` (AS AT ${sweeps.pointInTimeDateUsed})` : '';
     const legLines = sweeps.legislationEntries.length
       ? sweeps.legislationEntries.slice(0, 4).map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}) ${e.url}`).join('\n')
       : 'None returned.';
@@ -2327,10 +2676,10 @@ REQUIREMENTS:
 
 SCENARIO: ${query}
 MODE: ${config.researchMode} | SCOPE: ${config.jurisdictionScope}
-TOGGLES: cases=${config.bailiiAndTna}, statutes=${config.legislationGovUk}, commentary=${config.openAccessCommentary}${compactLens ? `\n${compactLens}` : ''}${localLines}
+TOGGLES: cases=${config.bailiiAndTna}, statutes=${config.legislationGovUk}, commentary=${config.openAccessCommentary}, ukOfficial=${config.ukOfficialDatabases !== false}${sweeps.pointInTimeDateUsed ? ` | POINT_IN_TIME=${sweeps.pointInTimeDateUsed}` : ''}${compactLens ? `\n${compactLens}` : ''}${localLines}
 TNA CASES (NEWEST FIRST — PRIORITISE FIRST):
-${tnaLines}${citedLines}${extraLines}
-LEGISLATION.GOV.UK:
+${tnaLines}${citedLines}${extraLines}${ukOfficialLines}
+LEGISLATION.GOV.UK${pitLabel}:
 ${legLines}${bailiiLines}
 RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation alerts, 2 statutory queries, 2 common-law queries, 2-3 keywords). If cases=true, prioritise STEP 0 local corpora & newest TNA 2001–present persuasive/binding authorities first; only fall back to BAILII after exhausting TNA or to retrieve earlier precedents cited inside those newer TNA rulings (5-8 authorities total, ranked Tier 1->5 and newest-first within each tier, 1-2 crisp sentences each). Include all cases in oscolaFootnotes ('.') and tableOfCases (no '.').`;
   }
@@ -2514,6 +2863,64 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
     }
   }
 
+  function renderCitatorBox(box, res) {
+    box.innerHTML = '';
+    box.classList.remove('hidden', 'citator-good', 'citator-warn', 'citator-adverse');
+    box.className = `citator-panel ${res.status.tone === 'adverse' ? 'citator-adverse' : res.status.tone === 'warn' ? 'citator-warn' : res.status.tone === 'good' ? 'citator-good' : ''}`;
+
+    const header = document.createElement('div');
+    header.className = 'citator-item-header';
+    const badge = document.createElement('strong');
+    badge.textContent = `${res.status.label} · ${res.targetQuery}`;
+    header.appendChild(badge);
+    box.appendChild(header);
+
+    const sum = document.createElement('p');
+    sum.className = 'muted-small';
+    sum.style.color = 'inherit';
+    sum.textContent = res.summary;
+    box.appendChild(sum);
+
+    res.citingCases.forEach((hit) => {
+      const item = document.createElement('div');
+      item.className = 'citator-item';
+      const top = document.createElement('div');
+      top.className = 'citator-item-header';
+      const title = document.createElement('strong');
+      title.textContent = hit.title;
+      const tag = document.createElement('span');
+      tag.className = 'tag tag-navy';
+      tag.textContent = hit.treatmentTag;
+      top.append(title, tag);
+      item.appendChild(top);
+
+      if (hit.contextSnippet) {
+        const snip = document.createElement('p');
+        snip.style.margin = '4px 0';
+        snip.textContent = hit.contextSnippet;
+        item.appendChild(snip);
+      }
+
+      const metaRow = document.createElement('div');
+      metaRow.className = 'citator-item-header';
+      const src = document.createElement('span');
+      src.className = 'muted-small';
+      src.textContent = `${hit.sourceLabel}${hit.publishedDate ? ` · ${hit.publishedDate}` : ''}`;
+      metaRow.appendChild(src);
+      if (isSafeHttpUrl(hit.url)) {
+        const a = document.createElement('a');
+        a.href = hit.url;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.className = 'link-btn';
+        a.textContent = 'Open Citing Judgment ↗';
+        metaRow.appendChild(a);
+      }
+      item.appendChild(metaRow);
+      box.appendChild(item);
+    });
+  }
+
   function renderTab1(result) {
     const p = el('tabPanel1');
     p.innerHTML = '';
@@ -2540,6 +2947,9 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
       cit.className = 'citation-heading';
       appendOscolaFormattedText(cit, c.oscolaCitation);
 
+      const citatorBox = document.createElement('div');
+      citatorBox.className = 'citator-panel hidden';
+
       const actions = document.createElement('div');
       actions.className = 'case-actions';
       const copyBtn = document.createElement('button');
@@ -2548,6 +2958,27 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
       copyBtn.textContent = 'Copy OSCOLA';
       copyBtn.onclick = () => copyText('OSCOLA citation', stripMarkdown(c.oscolaCitation));
       actions.appendChild(copyBtn);
+
+      const goodLawBtn = document.createElement('button');
+      goodLawBtn.className = 'btn-secondary';
+      goodLawBtn.type = 'button';
+      goodLawBtn.textContent = '⚖ Check Good Law';
+      goodLawBtn.onclick = async () => {
+        goodLawBtn.disabled = true;
+        goodLawBtn.textContent = 'Checking TNA & Local Vault…';
+        try {
+          const res = await verifyCaseCitationTreatment(c);
+          renderCitatorBox(citatorBox, res);
+        } catch (err) {
+          citatorBox.className = 'citator-panel citator-warn';
+          citatorBox.classList.remove('hidden');
+          citatorBox.textContent = `Citator check failed: ${err.message || 'network error'}`;
+        } finally {
+          goodLawBtn.disabled = false;
+          goodLawBtn.textContent = '↻ Re-check Good Law';
+        }
+      };
+      actions.appendChild(goodLawBtn);
 
       if (isSafeHttpUrl(c.url)) {
         const link = document.createElement('a');
@@ -2567,7 +2998,7 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
       audit.appendChild(auditTitle);
       audit.appendChild(document.createTextNode(`${c.currencyExplanation}${c.subsequentTreatment ? ` (${c.subsequentTreatment})` : ''}`));
 
-      card.append(badges, cit, actions, audit);
+      card.append(badges, cit, actions, citatorBox, audit);
 
       const addSub = (title, bodyText, openByDefault = false) => {
         if (!bodyText) return;
@@ -2597,6 +3028,14 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
       return;
     }
 
+    const pitDate = String(result.config?.pointInTimeDate || '').trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(pitDate)) {
+      const banner = document.createElement('div');
+      banner.className = 'pit-banner';
+      banner.textContent = `Historical Point-in-Time Statutes Active: As at ${pitDate} (legislation.gov.uk/${pitDate}/data.xml)`;
+      p.appendChild(banner);
+    }
+
     result.statutes.forEach((s) => {
       const card = document.createElement('div');
       card.className = 'card';
@@ -2617,6 +3056,9 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
       const prov = document.createElement('p');
       appendOscolaFormattedText(prov, s.relevantProvisions);
 
+      const pitBox = document.createElement('div');
+      pitBox.className = 'pit-snapshot-box hidden';
+
       const actions = document.createElement('div');
       actions.className = 'case-actions';
       const copyBtn = document.createElement('button');
@@ -2625,6 +3067,48 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
       copyBtn.textContent = 'Copy OSCOLA';
       copyBtn.onclick = () => copyText('statute citation', stripMarkdown(s.oscolaCitation));
       actions.appendChild(copyBtn);
+
+      if (/^\d{4}-\d{2}-\d{2}$/.test(pitDate) && buildLegislationPointInTimeUrls(s.url, pitDate)) {
+        const pitBtn = document.createElement('button');
+        pitBtn.className = 'btn-secondary';
+        pitBtn.type = 'button';
+        pitBtn.textContent = `📜 As at ${pitDate}`;
+        pitBtn.onclick = async () => {
+          pitBtn.disabled = true;
+          pitBtn.textContent = 'Loading CLML XML…';
+          try {
+            const snap = await fetchPointInTimeStatuteSnapshot(s.url, pitDate, getCorsProxy());
+            pitBox.innerHTML = '';
+            pitBox.classList.remove('hidden');
+            const heading = document.createElement('h4');
+            heading.textContent = `Historical Wording Snapshot (As at ${pitDate})`;
+            pitBox.appendChild(heading);
+            if (!snap) {
+              const errP = document.createElement('p');
+              errP.className = 'muted-small';
+              errP.textContent = `No historical CLML snapshot returned for ${pitDate} (check CORS proxy setting if remote feed blocked browser request).`;
+              pitBox.appendChild(errP);
+            } else {
+              const exP = document.createElement('p');
+              exP.textContent = snap.excerpt || 'Historical XML loaded cleanly; open legislation.gov.uk to inspect full enacted sections.';
+              pitBox.appendChild(exP);
+              if (isSafeHttpUrl(snap.htmlUrl)) {
+                const a = document.createElement('a');
+                a.href = snap.htmlUrl;
+                a.target = '_blank';
+                a.rel = 'noopener noreferrer';
+                a.className = 'link-btn';
+                a.textContent = `Open ${pitDate} Version on legislation.gov.uk ↗`;
+                pitBox.appendChild(a);
+              }
+            }
+          } finally {
+            pitBtn.disabled = false;
+            pitBtn.textContent = `📜 As at ${pitDate}`;
+          }
+        };
+        actions.appendChild(pitBtn);
+      }
 
       if (isSafeHttpUrl(s.url)) {
         const link = document.createElement('a');
@@ -2637,7 +3121,7 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
         actions.appendChild(link);
       }
 
-      card.append(badges, h, prov, actions);
+      card.append(badges, h, prov, actions, pitBox);
       p.appendChild(card);
     });
   }
@@ -2863,10 +3347,21 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
     renderRecentSearches();
 
     el('mobileControlsBtn').onclick = () => el('sidebarControls').classList.toggle('open');
-    document.querySelectorAll('input[name="researchMode"], input[name="jurisdictionScope"], #toggleBailiiTna, #toggleLegislation, #toggleCommentary, #deepAnalysisToggle')
+    document.querySelectorAll('input[name="researchMode"], input[name="jurisdictionScope"], #toggleBailiiTna, #toggleLegislation, #toggleCommentary, #toggleUkOfficial, #deepAnalysisToggle')
       .forEach((ctrl) => ctrl.addEventListener('change', saveWorkspacePrefs));
+    if (el('pointInTimeDateInput')) {
+      el('pointInTimeDateInput').addEventListener('input', saveWorkspacePrefs);
+    }
+    document.querySelectorAll('.pit-preset-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (el('pointInTimeDateInput')) {
+          el('pointInTimeDateInput').value = btn.dataset.pit || '';
+          saveWorkspacePrefs();
+        }
+      });
+    });
 
-    document.querySelectorAll('.chip-btn').forEach((btn) => {
+    document.querySelectorAll('.chip-btn[data-sample]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const idx = Number(btn.dataset.sample);
         if (SAMPLE_SCENARIOS[idx]) el('queryInput').value = SAMPLE_SCENARIOS[idx];

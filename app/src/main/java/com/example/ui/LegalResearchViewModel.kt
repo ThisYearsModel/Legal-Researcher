@@ -13,6 +13,8 @@ import com.example.data.LocalCaseLawRepository
 import com.example.data.ResearchCacheRepository
 import com.example.data.WorkspacePreferencesRepository
 import com.example.model.ByokSettings
+import com.example.model.CaseAuthority
+import com.example.model.CitatorVerificationResult
 import com.example.model.FederatedFeedEntry
 import com.example.model.ImportedLegalSkill
 import com.example.model.JurisdictionScope
@@ -42,6 +44,18 @@ data class SampleLegalScenario(
     val title: String,
     val prompt: String
 )
+
+sealed interface CitatorUiState {
+    data object Loading : CitatorUiState
+    data class Loaded(val result: CitatorVerificationResult) : CitatorUiState
+    data class Error(val message: String) : CitatorUiState
+}
+
+sealed interface PointInTimeLookupState {
+    data object Loading : PointInTimeLookupState
+    data class Loaded(val url: String, val excerpt: String, val date: String) : PointInTimeLookupState
+    data class Error(val message: String) : PointInTimeLookupState
+}
 
 class LegalResearchViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -96,6 +110,12 @@ class LegalResearchViewModel(application: Application) : AndroidViewModel(applic
 
     private val _corpusStatusMessage = MutableStateFlow<String?>(null)
     val corpusStatusMessage: StateFlow<String?> = _corpusStatusMessage.asStateFlow()
+
+    private val _citatorStates = MutableStateFlow<Map<String, CitatorUiState>>(emptyMap())
+    val citatorStates: StateFlow<Map<String, CitatorUiState>> = _citatorStates.asStateFlow()
+
+    private val _pointInTimeStates = MutableStateFlow<Map<String, PointInTimeLookupState>>(emptyMap())
+    val pointInTimeStates: StateFlow<Map<String, PointInTimeLookupState>> = _pointInTimeStates.asStateFlow()
 
     private var activeResearchJob: Job? = null
 
@@ -154,8 +174,81 @@ class LegalResearchViewModel(application: Application) : AndroidViewModel(applic
         viewModelScope.launch { prefsRepo.setOpenAccessCommentary(enabled) }
     }
 
+    fun setUkOfficialDatabases(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setUkOfficialDatabases(enabled) }
+    }
+
+    fun setPointInTimeDate(date: String) {
+        viewModelScope.launch { prefsRepo.setPointInTimeDate(date) }
+    }
+
     fun setDeepAnalysisPro(enabled: Boolean) {
         viewModelScope.launch { prefsRepo.setDeepAnalysisPro(enabled) }
+    }
+
+    fun citatorKeyFor(caseItem: CaseAuthority): String =
+        "${caseItem.caseName}|${caseItem.oscolaCitation}"
+
+    fun verifyCaseGoodLaw(caseItem: CaseAuthority) {
+        val key = citatorKeyFor(caseItem)
+        _citatorStates.value = _citatorStates.value + (key to CitatorUiState.Loading)
+        viewModelScope.launch(Dispatchers.IO) {
+            val byok = runCatching { prefsRepo.byokSettings.first() }.getOrDefault(byokSettings.value)
+            runCatching {
+                researchRepo.verifyCaseCitationTreatment(
+                    caseName = caseItem.caseName,
+                    oscolaCitation = caseItem.oscolaCitation,
+                    corsProxyUrl = byok.corsProxyUrl,
+                    localCorpusRepo = localCorpusRepo
+                )
+            }.onSuccess { result ->
+                _citatorStates.value = _citatorStates.value + (key to CitatorUiState.Loaded(result))
+            }.onFailure { err ->
+                _citatorStates.value = _citatorStates.value + (
+                    key to CitatorUiState.Error(err.message ?: "Unable to query reverse citations right now.")
+                )
+            }
+        }
+    }
+
+    fun lookupStatuteAtDate(statuteUrl: String, date: String) {
+        val cleanDate = date.trim()
+        val key = "$statuteUrl|$cleanDate"
+        if (!Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(cleanDate)) {
+            _pointInTimeStates.value = _pointInTimeStates.value + (
+                key to PointInTimeLookupState.Error("Enter date in YYYY-MM-DD format (e.g. 2020-01-31).")
+            )
+            return
+        }
+        _pointInTimeStates.value = _pointInTimeStates.value + (key to PointInTimeLookupState.Loading)
+        viewModelScope.launch(Dispatchers.IO) {
+            val byok = runCatching { prefsRepo.byokSettings.first() }.getOrDefault(byokSettings.value)
+            runCatching {
+                researchRepo.fetchPointInTimeStatuteSnapshot(
+                    statuteUrl = statuteUrl,
+                    date = cleanDate,
+                    corsProxyUrl = byok.corsProxyUrl
+                )
+            }.onSuccess { snapshot ->
+                if (snapshot == null) {
+                    _pointInTimeStates.value = _pointInTimeStates.value + (
+                        key to PointInTimeLookupState.Error("No point-in-time CLML XML snapshot found for $cleanDate at this legislation URL.")
+                    )
+                } else {
+                    _pointInTimeStates.value = _pointInTimeStates.value + (
+                        key to PointInTimeLookupState.Loaded(
+                            url = snapshot.first,
+                            excerpt = snapshot.second,
+                            date = cleanDate
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                _pointInTimeStates.value = _pointInTimeStates.value + (
+                    key to PointInTimeLookupState.Error(err.message ?: "Failed to fetch point-in-time statute XML.")
+                )
+            }
+        }
     }
 
     fun setPlaybook(playbook: LegalPlaybook) {
@@ -306,6 +399,8 @@ class LegalResearchViewModel(application: Application) : AndroidViewModel(applic
         viewModelScope.launch {
             val cached = cacheRepo.getCachedResultByKey(cacheKey)
             if (cached != null) {
+                _citatorStates.value = emptyMap()
+                _pointInTimeStates.value = emptyMap()
                 _queryText.value = cached.query
                 _selectedTabIndex.value = 0
                 _uiState.value = ResearchUiState.Success(cached)
@@ -331,12 +426,14 @@ class LegalResearchViewModel(application: Application) : AndroidViewModel(applic
         }
 
         activeResearchJob?.cancel()
+        _citatorStates.value = emptyMap()
+        _pointInTimeStates.value = emptyMap()
         activeResearchJob = viewModelScope.launch {
             val config = runCatching { prefsRepo.workspaceConfig.first() }
                 .getOrDefault(workspaceConfig.value)
             if (!config.sourceToggles.anyEnabled) {
                 _uiState.value = ResearchUiState.Error(
-                    message = "Enable at least one research source (BAILII & TNA, Legislation.gov.uk, or Open-Access Commentary)."
+                    message = "Enable at least one research source (BAILII & TNA, Legislation.gov.uk, UK Official Databases, or Commentary)."
                 )
                 return@launch
             }

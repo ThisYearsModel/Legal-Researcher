@@ -99,10 +99,12 @@ class ResearchCacheRepository(private val dao: ResearchCacheDao) {
             append("|").append(config.sourceToggles.bailiiAndTna)
             append("|").append(config.sourceToggles.legislationGovUk)
             append("|").append(config.sourceToggles.openAccessCommentary)
+            append("|").append(config.sourceToggles.ukOfficialDatabases)
             append("|").append(config.deepAnalysisPro)
             append("|").append(config.playbook.name)
             append("|").append(config.activeSkillId)
             append("|").append(config.activeSkillInstructions.hashCode())
+            append("|").append(config.pointInTimeDate.trim())
         }
         val digest = MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }
