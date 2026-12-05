@@ -434,7 +434,8 @@ class LegalResearchRepository {
             localCorpusEntries = sweepsBundle.localCorpusEntries,
             extraTribunalAndJudiciaryEntries = extraEntries,
             ukOfficialEntries = ukOfficialEntries,
-            pointInTimeDate = sweepsBundle.pointInTimeDateUsed
+            pointInTimeDate = sweepsBundle.pointInTimeDateUsed,
+            localHints = localHints
         )
         return executeResearchPrompt(
             fullPrompt = fullPrompt,
@@ -458,7 +459,18 @@ class LegalResearchRepository {
         return ready.ifEmpty { chain }
     }
 
+    internal fun isOfflineOrDnsError(raw: String?): Boolean {
+        val lower = raw.orEmpty().lowercase()
+        return "unable to resolve host" in lower ||
+            "no address associated" in lower ||
+            "unknownhost" in lower ||
+            "network is unreachable" in lower ||
+            "software caused connection abort" in lower ||
+            "failed to connect" in lower
+    }
+
     private fun markRouteCooldown(routeId: String, message: String, nowMillis: Long = System.currentTimeMillis()) {
+        if (isOfflineOrDnsError(message)) return
         val lower = message.lowercase()
         val durationMs = if (
             "401" in lower ||
@@ -495,19 +507,37 @@ class LegalResearchRepository {
             return "No AI API key configured. Tap Settings (⚙) to add a free Google AI Studio, OpenRouter Free, Groq, NVIDIA NIM, or Cloudflare Workers AI key, or connect local Ollama.$hitsTip"
         }
         val joined = failoverFailures.joinToString("\n• ")
-        val isCap = failoverFailures.any { isSpendCapError(it) }
+        val allOfflineOrDns = failoverFailures.all { isOfflineOrDnsError(it) }
+        val isCap = !allOfflineOrDns && failoverFailures.any { isSpendCapError(it) }
         val guidance = buildString {
-            if (isCap) {
-                append("\n\nRecovery options: Manage your Firebase project's spend cap at https://ai.studio/spend, or tap 'Add Free Key / Ollama (⚙)' to route through Google AI Studio BYOK, OpenRouter Free, Groq, NVIDIA NIM, Cloudflare Workers AI, or local Ollama.")
-            } else {
-                append("\n\nTip: Configure an additional free backup key (OpenRouter Free, Groq, NVIDIA NIM, Cloudflare Workers AI, Google AI Studio) or local Ollama in Settings (⚙) for automatic failover.")
+            when {
+                allOfflineOrDns -> {
+                    append("\n\nYour phone or device could not resolve remote AI hostnames (system DNS & DoH fallback both failed). Check Wi-Fi/mobile data, VPN/ad-blocker, or Android Private DNS settings (or connect local Ollama in Settings ⚙).")
+                }
+                isCap -> {
+                    append("\n\nRecovery options: Manage your Firebase project's spend cap at https://ai.studio/spend, or tap 'Add Free Key / Ollama (⚙)' to route through Google AI Studio BYOK, OpenRouter Free, Groq, NVIDIA NIM, Cloudflare Workers AI, or local Ollama.")
+                }
+                else -> {
+                    append("\n\nTip: Configure an additional free backup key (OpenRouter Free, Groq, NVIDIA NIM, Cloudflare Workers AI, Google AI Studio) or local Ollama in Settings (⚙) for automatic failover.")
+                }
             }
             if (zeroTokenHitCount > 0) {
                 append(" Meanwhile, $zeroTokenHitCount live UK/EU feed & Local Corpus Vault match(es) retrieved at 0 AI tokens are displayed below.")
             }
         }
-        return "All configured AI engines reached limits or failed:\n• $joined$guidance"
+        val headline = if (allOfflineOrDns) {
+            "AI providers unreachable (Offline or DNS Error):"
+        } else {
+            "All configured AI engines reached limits or failed:"
+        }
+        return "$headline\n• $joined$guidance"
     }
+
+    internal fun shouldEnableGeminiSearchGrounding(
+        settingEnabled: Boolean,
+        skippedForLocalSavings: Boolean,
+        tavilyHitsCount: Int
+    ): Boolean = settingEnabled && !skippedForLocalSavings && tavilyHitsCount == 0
 
     private suspend fun executeResearchPrompt(
         fullPrompt: String,
@@ -525,10 +555,21 @@ class LegalResearchRepository {
         val failoverFailures = mutableListOf<String>()
 
         val suppressExternalSearchForLocalSavings = sweepsBundle.skippedExternalGroundingForLocalSavings
-        val localSavingsNote = if (suppressExternalSearchForLocalSavings) {
-            "Local Corpora Priority (${sweepsBundle.localCorpusEntries.size} local hits): Skipped Google Search Grounding & Tavily calls to save tokens and search quota."
-        } else {
-            null
+        val tavilyHitsCount = sweepsBundle.bailiiWebGroundingEntries.size
+        val suppressGeminiSearchForTavily = !suppressExternalSearchForLocalSavings &&
+            byok.enableGeminiSearchGrounding &&
+            tavilyHitsCount > 0
+        val effectiveGeminiSearchGrounding = shouldEnableGeminiSearchGrounding(
+            settingEnabled = byok.enableGeminiSearchGrounding,
+            skippedForLocalSavings = suppressExternalSearchForLocalSavings,
+            tavilyHitsCount = tavilyHitsCount
+        )
+        val localSavingsNote = when {
+            suppressExternalSearchForLocalSavings ->
+                "Local Corpora Priority (${sweepsBundle.localCorpusEntries.size} local hits): Skipped Google Search Grounding & Tavily calls to save tokens and search quota."
+            suppressGeminiSearchForTavily ->
+                "Tavily-First Grounding ($tavilyHitsCount live BAILII/UK web hits): Skipped redundant Google Search Grounding to preserve your Gemini search quota."
+            else -> null
         }
 
         if (failoverChain.isNotEmpty()) {
@@ -539,8 +580,8 @@ class LegalResearchRepository {
                         runByokWithRouting(
                             apiKey = candidate.apiKey,
                             deepAnalysisPro = config.deepAnalysisPro,
-                            enableSearchGrounding = byok.enableGeminiSearchGrounding && !suppressExternalSearchForLocalSavings,
-                            hasTavilyGrounding = byok.hasFreeWebGrounding || sweepsBundle.bailiiWebGroundingEntries.isNotEmpty(),
+                            enableSearchGrounding = effectiveGeminiSearchGrounding,
+                            hasTavilyGrounding = byok.hasFreeWebGrounding || tavilyHitsCount > 0,
                             localSavingsNote = localSavingsNote,
                             prompt = fullPrompt
                         )
@@ -602,8 +643,8 @@ class LegalResearchRepository {
                 try {
                     val fbAttempt = runFirebaseWithRouting(
                         deepAnalysisPro = config.deepAnalysisPro,
-                        enableSearchGrounding = byok.enableGeminiSearchGrounding && !suppressExternalSearchForLocalSavings,
-                        hasTavilyGrounding = byok.hasFreeWebGrounding || sweepsBundle.bailiiWebGroundingEntries.isNotEmpty(),
+                        enableSearchGrounding = effectiveGeminiSearchGrounding,
+                        hasTavilyGrounding = byok.hasFreeWebGrounding || tavilyHitsCount > 0,
                         localSavingsNote = localSavingsNote,
                         prompt = fullPrompt
                     )
@@ -700,10 +741,12 @@ class LegalResearchRepository {
         val mergedQueries = (inferenceResult.webSearchQueries + sweepsBundle.tavilyQueriesExecuted)
             .distinct()
 
-        val localSavingsBanner = if (sweepsBundle.skippedExternalGroundingForLocalSavings) {
-            "Token-Saver Priority: Grounded first from ${sweepsBundle.localCorpusEntries.size} local open research corpus hit(s), avoiding external web-search grounding tokens."
-        } else {
-            null
+        val localSavingsBanner = when {
+            sweepsBundle.localCorpusEntries.isNotEmpty() && sweepsBundle.localDedupSkippedCount > 0 ->
+                "Local Corpus Priority: Grounded ${sweepsBundle.localCorpusEntries.size} matching case(s) locally first and skipped re-fetching/re-sending ${sweepsBundle.localDedupSkippedCount} duplicate live hit(s) while searching all other relevant authorities."
+            sweepsBundle.localCorpusEntries.isNotEmpty() ->
+                "Local Corpus Priority: Included ${sweepsBundle.localCorpusEntries.size} local corpus match(es) alongside live TNA, GOV.UK & Tavily searches, ranked by stare decisis authority."
+            else -> null
         }
         val baseNotes = json.optCleanString("proceduralAndLimitationNotes", "")
         val combinedNotes = listOfNotNull(

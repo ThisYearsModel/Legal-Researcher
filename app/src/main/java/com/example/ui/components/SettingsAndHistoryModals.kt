@@ -475,7 +475,7 @@ fun ByokSettingsDialog(
                         AssistChip(
                             onClick = {
                                 openAiBaseUrl = "https://integrate.api.nvidia.com/v1"
-                                openAiModel = "nvidia/llama-3.3-nemotron-super-49b-v1.5"
+                                openAiModel = "meta/llama-3.3-70b-instruct"
                                 discoveredModels = emptyList()
                                 fetchModelsError = null
                             },

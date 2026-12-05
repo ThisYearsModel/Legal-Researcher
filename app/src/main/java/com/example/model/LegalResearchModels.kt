@@ -250,7 +250,7 @@ data class ByokSettings(
                 label = "NVIDIA NIM",
                 isGemini = false,
                 baseUrl = "https://integrate.api.nvidia.com/v1",
-                modelName = "nvidia/llama-3.3-nemotron-super-49b-v1.5",
+                modelName = "meta/llama-3.3-70b-instruct",
                 apiKey = nvidiaNimApiKey.trim(),
                 efficiencyRank = 3
             )

@@ -688,7 +688,7 @@ fun EmptyAuthoritiesCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CaseCitatorPanel(
+internal fun CaseCitatorPanel(
     state: CitatorUiState,
     onOpenUrl: (String) -> Unit
 ) {

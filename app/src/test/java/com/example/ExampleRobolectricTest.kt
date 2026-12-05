@@ -354,7 +354,7 @@ class ExampleRobolectricTest {
         val settings = ByokSettings(
             provider = AiEngineProvider.OPENAI_COMPATIBLE,
             openAiBaseUrl = "https://integrate.api.nvidia.com/v1/",
-            openAiModel = "nvidia/llama-3.3-nemotron-super-49b-v1.5",
+            openAiModel = "meta/llama-3.3-70b-instruct",
             openAiApiKey = "nvapi-key",
             autoFailoverEnabled = true,
             apiKey = "gem-key",
@@ -735,11 +735,14 @@ class ExampleRobolectricTest {
             config = WorkspaceConfig(),
             tnaFeedEntries = emptyList(),
             legislationFeedEntries = emptyList(),
-            localCorpusEntries = listOf(localHit)
+            localCorpusEntries = listOf(localHit),
+            localHints = IssueFraming(emptyList(), listOf("Restraint of trade"), emptyList(), emptyList(), emptyList(), emptyList())
         )
         assertTrue(fullPrompt.contains("STEP 0 RESULTS — LOCAL OFFLINE CASE-LAW & OPEN RESEARCH CORPORA"))
         assertTrue(fullPrompt.indexOf("STEP 0 RESULTS") < fullPrompt.indexOf("SWEEP 1 RESULT"))
         assertTrue(compactPrompt.contains("STEP 0 LOCAL OPEN CORPORA"))
+        assertTrue(compactPrompt.contains("Restraint of trade"))
+        assertTrue(compactPrompt.contains("MULTI-ISSUE COMPLETENESS:"))
     }
 
     @Test
@@ -1004,6 +1007,33 @@ class ExampleRobolectricTest {
         assertTrue(employmentHints.legalDoctrinesAndIssues.any { it.contains("dismissal", ignoreCase = true) })
         assertTrue(employmentHints.statuteTitleKeywords.contains("Employment Rights"))
         assertTrue(employmentHints.limitationAlerts.any { it.contains("3 months", ignoreCase = true) })
+
+        val offerSilenceHints = client.extractLocalSearchHints(
+            "A collector wrote to a local shop offering £500 for a vintage watch and added 'If I hear nothing by Friday, I will assume the watch is mine.' The shop never replied and sold it elsewhere. Separately, a publisher posted an unsolicited £80 legal textbook to the collector with an invoice demanding payment unless returned within 14 days."
+        )
+        assertEquals(
+            listOf("Contract formation, acceptance by silence & inertia selling"),
+            offerSilenceHints.legalDoctrinesAndIssues
+        )
+
+        val repo = LegalResearchRepository()
+        val offlineMsg = repo.formatActionableAiFailureMessage(
+            failoverFailures = listOf(
+                "Google AI Studio: Unable to resolve host \"generativelanguage.googleapis.com\": No address associated with hostname",
+                "OpenRouter Free: Unable to resolve host \"openrouter.ai\": No address associated with hostname"
+            ),
+            zeroTokenHitCount = 6
+        )
+        assertTrue(offlineMsg.contains("Offline or DNS Error", ignoreCase = true))
+        assertFalse(offlineMsg.contains("reached limits or failed", ignoreCase = true))
+
+        val dohAddresses = com.example.ai.ResilientDns.parseDohJsonAnswers(
+            hostname = "openrouter.ai",
+            jsonBody = """{"Status":0,"Answer":[{"name":"openrouter.ai","type":5,"data":"cname.target."},{"name":"cname.target","type":1,"data":"104.18.2.115"}]}"""
+        )
+        assertEquals(1, dohAddresses.size)
+        assertEquals("openrouter.ai", dohAddresses.first().hostName)
+        assertEquals("104.18.2.115", dohAddresses.first().hostAddress)
     }
 
     @Test

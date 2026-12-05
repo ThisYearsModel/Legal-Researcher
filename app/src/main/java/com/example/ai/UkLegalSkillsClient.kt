@@ -23,6 +23,7 @@ data class RemoteSkillCatalogEntry(
 class UkLegalSkillsClient {
 
     private val httpClient = OkHttpClient.Builder()
+        .dns(ResilientDns)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .callTimeout(35, TimeUnit.SECONDS)

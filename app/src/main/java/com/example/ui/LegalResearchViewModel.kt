@@ -114,6 +114,9 @@ class LegalResearchViewModel(application: Application) : AndroidViewModel(applic
     private val _citatorStates = MutableStateFlow<Map<String, CitatorUiState>>(emptyMap())
     val citatorStates: StateFlow<Map<String, CitatorUiState>> = _citatorStates.asStateFlow()
 
+    private val _quickCitatorState = MutableStateFlow<CitatorUiState?>(null)
+    val quickCitatorState: StateFlow<CitatorUiState?> = _quickCitatorState.asStateFlow()
+
     private val _pointInTimeStates = MutableStateFlow<Map<String, PointInTimeLookupState>>(emptyMap())
     val pointInTimeStates: StateFlow<Map<String, PointInTimeLookupState>> = _pointInTimeStates.asStateFlow()
 
@@ -210,6 +213,36 @@ class LegalResearchViewModel(application: Application) : AndroidViewModel(applic
             }.onFailure { err ->
                 _citatorStates.value = _citatorStates.value + (
                     key to CitatorUiState.Error(err.message ?: "Unable to query reverse citations right now.")
+                )
+            }
+        }
+    }
+
+    fun clearQuickCitator() {
+        _quickCitatorState.value = null
+    }
+
+    fun verifyQuickCitation(query: String) {
+        val cleaned = query.trim()
+        if (cleaned.isEmpty()) {
+            _quickCitatorState.value = CitatorUiState.Error("Enter a case name or neutral citation (e.g. [2015] UKSC 11).")
+            return
+        }
+        _quickCitatorState.value = CitatorUiState.Loading
+        viewModelScope.launch(Dispatchers.IO) {
+            val byok = runCatching { prefsRepo.byokSettings.first() }.getOrDefault(byokSettings.value)
+            runCatching {
+                researchRepo.verifyCaseCitationTreatment(
+                    caseName = cleaned,
+                    oscolaCitation = cleaned,
+                    corsProxyUrl = byok.corsProxyUrl,
+                    localCorpusRepo = localCorpusRepo
+                )
+            }.onSuccess { result ->
+                _quickCitatorState.value = CitatorUiState.Loaded(result)
+            }.onFailure { err ->
+                _quickCitatorState.value = CitatorUiState.Error(
+                    err.message ?: "Unable to query reverse citations right now."
                 )
             }
         }

@@ -24,6 +24,7 @@ class ByokApiException(
 class GeminiByokRestClient {
 
     private val httpClient = OkHttpClient.Builder()
+        .dns(ResilientDns)
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(105, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)

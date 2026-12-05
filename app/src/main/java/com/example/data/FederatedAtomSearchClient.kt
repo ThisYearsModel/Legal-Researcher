@@ -2,6 +2,7 @@ package com.example.data
 
 import android.util.Log
 import android.util.Xml
+import com.example.ai.ResilientDns
 import com.example.model.CitatorCitingAuthority
 import com.example.model.CitatorSignalStatus
 import com.example.model.CitatorVerificationResult
@@ -31,6 +32,7 @@ private const val TAG = "FederatedAtomClient"
 class FederatedAtomSearchClient {
 
     private val httpClient = OkHttpClient.Builder()
+        .dns(ResilientDns)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
         .callTimeout(15, TimeUnit.SECONDS)
@@ -50,7 +52,8 @@ class FederatedAtomSearchClient {
         val hansardEntries: List<FederatedFeedEntry> = emptyList(),
         val gazetteEntries: List<FederatedFeedEntry> = emptyList(),
         val pointInTimeDateUsed: String = "",
-        val skippedExternalGroundingForLocalSavings: Boolean = false
+        val skippedExternalGroundingForLocalSavings: Boolean = false,
+        val localDedupSkippedCount: Int = 0
     ) {
         fun allEntries(): List<FederatedFeedEntry> =
             localCorpusEntries +
@@ -75,6 +78,14 @@ class FederatedAtomSearchClient {
         val limitationAlert: String = ""
     )
 
+    private fun matchesLegalTrigger(lowerText: String, trigger: String): Boolean {
+        val isPrefix = trigger.endsWith("*")
+        val clean = if (isPrefix) trigger.dropLast(1) else trigger
+        val escaped = Regex.escape(clean)
+        val pattern = if (isPrefix) "\\b$escaped" else "\\b$escaped\\b"
+        return Regex(pattern).containsMatchIn(lowerText)
+    }
+
     fun extractLocalSearchHints(query: String): IssueFraming {
         val stopWords = setOf(
             "the", "and", "for", "with", "that", "this", "from", "what", "when", "where", "which",
@@ -96,7 +107,7 @@ class FederatedAtomSearchClient {
         val lower = query.lowercase()
         val synonymRules = listOf(
             LegalSynonymRule(
-                triggers = listOf("deposit", "landlord", "tenant", "tenancy", "rent", "evict", "section 21", "s 21", "lock"),
+                triggers = listOf("tenancy deposit", "rental deposit", "deposit protection", "landlord", "tenant", "tenancy", "rent", "evict*", "section 21", "s 21", "changed the locks", "locked out"),
                 doctrine = "Residential tenancy & deposit protection",
                 causeOrProtection = "Housing Act 2004 ss 213–215; Protection from Eviction Act 1977",
                 statutoryQuery = "Housing Act 2004 tenancy deposit Protection from Eviction",
@@ -112,7 +123,7 @@ class FederatedAtomSearchClient {
                 statuteKeywords = listOf("Landlord and Tenant", "Homes (Fitness for Human Habitation)")
             ),
             LegalSynonymRule(
-                triggers = listOf("fired", "sacked", "dismiss", "redundant", "redundancy", "whistleblow", "tribunal", "constructive", "resign"),
+                triggers = listOf("fired", "sacked", "dismiss*", "redundant", "redundancy", "whistleblow*", "employment tribunal", "constructive dismissal", "resign*"),
                 doctrine = "Unfair dismissal & workplace protections",
                 causeOrProtection = "Employment Rights Act 1996 unfair dismissal / s 43A whistleblowing",
                 statutoryQuery = "Employment Rights Act 1996 unfair dismissal whistleblowing",
@@ -121,7 +132,7 @@ class FederatedAtomSearchClient {
                 limitationAlert = "Employment Tribunal: 3 months less 1 day (ACAS early conciliation required)"
             ),
             LegalSynonymRule(
-                triggers = listOf("discriminat", "harass", "disability", "reasonable adjustment", "pregnant", "maternity", "race", "sex", "age"),
+                triggers = listOf("discriminat*", "harass*", "disability", "reasonable adjustment*", "pregnant", "maternity", "race discrimination", "racial", "sex discrimination", "age discrimination", "equal pay", "protected characteristic*", "equality act"),
                 doctrine = "Equality & unlawful discrimination",
                 causeOrProtection = "Equality Act 2010 direct/indirect discrimination & s 20 adjustments",
                 statutoryQuery = "Equality Act 2010 discrimination reasonable adjustments",
@@ -130,7 +141,7 @@ class FederatedAtomSearchClient {
                 limitationAlert = "Equality Act claim: 3 months (ET) or 6 months (County Court)"
             ),
             LegalSynonymRule(
-                triggers = listOf("contractor", "ir35", "freelance", "personal service company", "substitution", "self-employed", "gig"),
+                triggers = listOf("contractor", "ir35", "freelance*", "personal service company", "substitution", "self-employed", "gig economy", "off-payroll"),
                 doctrine = "Employment status & off-payroll IR35",
                 causeOrProtection = "ITEPA 2003 Pt 2 Ch 8/10; Employment Rights Act 1996 s 230",
                 statutoryQuery = "ITEPA 2003 off-payroll employment status substitution",
@@ -138,7 +149,7 @@ class FederatedAtomSearchClient {
                 statuteKeywords = listOf("Income Tax (Earnings and Pensions)", "Employment Rights")
             ),
             LegalSynonymRule(
-                triggers = listOf("faulty", "refund", "defective", "repair", "consumer", "warranty", "bought", "shop", "online order", "delivery"),
+                triggers = listOf("faulty", "refund", "defective goods", "defective product", "defective item", "satisfactory quality", "fit for purpose", "not as described", "warranty", "consumer rights", "refused to repair", "repair or replacement"),
                 doctrine = "Consumer goods & statutory implied quality",
                 causeOrProtection = "Consumer Rights Act 2015 ss 9–11, 20–24, 49, 62",
                 statutoryQuery = "Consumer Rights Act 2015 satisfactory quality refund",
@@ -146,7 +157,7 @@ class FederatedAtomSearchClient {
                 statuteKeywords = listOf("Consumer Rights")
             ),
             LegalSynonymRule(
-                triggers = listOf("unsolicited", "silence", "invoice", "inertia", "offer", "accept", "postal", "revocation"),
+                triggers = listOf("unsolicited", "silence", "invoice", "inertia selling", "offer*", "accept*", "postal rule", "revocation", "counter-offer"),
                 doctrine = "Contract formation, acceptance by silence & inertia selling",
                 causeOrProtection = "Consumer Contracts Regulations 2013; Consumer Rights Act 2015",
                 statutoryQuery = "Consumer Contracts Regulations inertia selling unsolicited goods",
@@ -154,7 +165,7 @@ class FederatedAtomSearchClient {
                 statuteKeywords = listOf("Consumer Rights", "Consumer Contracts")
             ),
             LegalSynonymRule(
-                triggers = listOf("indemnity", "liability cap", "exclusion", "penalty", "liquidated", "auto-renew", "misrepresent", "misleading", "false statement"),
+                triggers = listOf("indemnity", "liability cap", "exclusion clause", "limitation of liability", "penalty clause", "liquidated damages", "auto-renew*", "misrepresent*", "misleading", "false statement"),
                 doctrine = "Contractual risk allocation, exclusion clauses & misrepresentation",
                 causeOrProtection = "Unfair Contract Terms Act 1977; Misrepresentation Act 1967",
                 statutoryQuery = "Unfair Contract Terms Act 1977 Misrepresentation Act 1967",
@@ -162,7 +173,7 @@ class FederatedAtomSearchClient {
                 statuteKeywords = listOf("Unfair Contract Terms", "Misrepresentation")
             ),
             LegalSynonymRule(
-                triggers = listOf("negligen", "dry rot", "surveyor", "valuer", "slip", "trip", "fell", "injury", "injured", "duty of care", "medical", "hospital"),
+                triggers = listOf("negligen*", "dry rot", "surveyor", "valuer", "slipped", "tripped", "fell over", "trip hazard", "slip hazard", "personal injury", "injured", "duty of care", "medical negligence", "clinical negligence"),
                 doctrine = "Negligence, occupiers' liability & duty of care",
                 causeOrProtection = "Occupiers' Liability Act 1957; Latent Damage Act 1986",
                 statutoryQuery = "Occupiers Liability Act 1957 Limitation Act 1980 latent damage",
@@ -179,7 +190,7 @@ class FederatedAtomSearchClient {
                 statuteKeywords = listOf("Data Protection")
             ),
             LegalSynonymRule(
-                triggers = listOf("defam", "libel", "slander", "reputation", "review", "accusation", "post online"),
+                triggers = listOf("defam*", "libel", "slander", "reputation", "defamatory review", "fake review", "online accusation"),
                 doctrine = "Defamation & serious harm threshold",
                 causeOrProtection = "Defamation Act 2013 ss 1–4",
                 statutoryQuery = "Defamation Act 2013 serious harm honest opinion",
@@ -188,7 +199,7 @@ class FederatedAtomSearchClient {
                 limitationAlert = "Limitation Act 1980 s 4A: 1 year strict limitation for defamation"
             ),
             LegalSynonymRule(
-                triggers = listOf("council", "local authority", "home office", "secretary of state", "judicial review", "planning", "unlawful decision", "ultra vires"),
+                triggers = listOf("council", "local authority", "home office", "secretary of state", "judicial review", "planning permission", "planning appeal", "unlawful decision", "ultra vires"),
                 doctrine = "Public law judicial review & procedural fairness",
                 causeOrProtection = "Senior Courts Act 1981 s 31; Human Rights Act 1998",
                 statutoryQuery = "Senior Courts Act 1981 judicial review Human Rights Act",
@@ -197,7 +208,7 @@ class FederatedAtomSearchClient {
                 limitationAlert = "CPR r 54.5: Judicial review claim must be filed promptly and within 3 months (6 weeks planning)"
             ),
             LegalSynonymRule(
-                triggers = listOf("noise", "smell", "boundary", "fence", "right of way", "easement", "trespass", "neighbour", "neighbor", "overhang"),
+                triggers = listOf("noise", "smell", "boundary", "fence", "right of way", "easement", "trespass*", "neighbour", "neighbor", "overhang*"),
                 doctrine = "Private nuisance, trespass & easements",
                 causeOrProtection = "Law of Property Act 1925 s 62; common law nuisance",
                 statutoryQuery = "Law of Property Act 1925 easement boundary nuisance",
@@ -205,7 +216,7 @@ class FederatedAtomSearchClient {
                 statuteKeywords = listOf("Law of Property")
             ),
             LegalSynonymRule(
-                triggers = listOf("will", "probate", "estate", "inherit", "executor", "dependant", "dependent", "disinherit"),
+                triggers = listOf("last will", "under a will", "in the will", "made a will", "make a will", "wills", "probate", "deceased estate", "deceased's estate", "residuary estate", "net estate", "inherit*", "executor", "dependant", "disinherit*", "intestacy", "intestate", "testamentary"),
                 doctrine = "Succession, wills & family provision",
                 causeOrProtection = "Inheritance (Provision for Family and Dependants) Act 1975",
                 statutoryQuery = "Inheritance Provision for Family and Dependants Act 1975",
@@ -214,7 +225,7 @@ class FederatedAtomSearchClient {
                 limitationAlert = "1975 Act s 4: 6 months from grant of probate/representation"
             ),
             LegalSynonymRule(
-                triggers = listOf("divorce", "matrimonial", "spouse", "maintenance", "custody", "child arrangements", "prenup"),
+                triggers = listOf("divorce", "matrimonial", "spouse", "maintenance", "custody", "child arrangements", "prenup*"),
                 doctrine = "Matrimonial financial remedies & family law",
                 causeOrProtection = "Matrimonial Causes Act 1973 s 25; Children Act 1989",
                 statutoryQuery = "Matrimonial Causes Act 1973 financial remedy sharing",
@@ -222,7 +233,7 @@ class FederatedAtomSearchClient {
                 statuteKeywords = listOf("Matrimonial Causes", "Children")
             ),
             LegalSynonymRule(
-                triggers = listOf("bankrupt", "insolven", "winding up", "statutory demand", "liquidat", "administrator", "creditor"),
+                triggers = listOf("bankrupt*", "insolven*", "winding up", "statutory demand", "liquidat*", "administrator", "creditor"),
                 doctrine = "Insolvency & corporate rescue",
                 causeOrProtection = "Insolvency Act 1986",
                 statutoryQuery = "Insolvency Act 1986 statutory demand winding up",
@@ -230,7 +241,7 @@ class FederatedAtomSearchClient {
                 statuteKeywords = listOf("Insolvency")
             ),
             LegalSynonymRule(
-                triggers = listOf("arrest", "police", "assault", "self-defence", "self defence", "theft", "stolen", "fraud", "stop and search"),
+                triggers = listOf("arrest*", "police", "assault", "self-defence", "self defence", "theft", "stolen", "fraud", "stop and search"),
                 doctrine = "Criminal liability, police powers & defences",
                 causeOrProtection = "PACE 1984; Offences Against the Person Act 1861; Theft Act 1968",
                 statutoryQuery = "Police and Criminal Evidence Act 1984 Theft Act 1968",
@@ -248,7 +259,7 @@ class FederatedAtomSearchClient {
         )
 
         val matchedRules = synonymRules.filter { rule ->
-            rule.triggers.any { trigger -> lower.contains(trigger) }
+            rule.triggers.any { trigger -> matchesLegalTrigger(lower, trigger) }
         }
 
         val tokens = query
@@ -292,7 +303,7 @@ class FederatedAtomSearchClient {
         prioritiseLocalCorpus: Boolean = true
     ): FederatedSweepBundle = coroutineScope {
         // STEP 0 FIRST (0 API tokens): Query Local Open Research Corpora & Offline Case-Law Vault BEFORE live web APIs
-        val localEntries = if (prioritiseLocalCorpus && localCorpusRepo != null && config.sourceToggles.bailiiAndTna) {
+        val initialLocalEntries = if (prioritiseLocalCorpus && localCorpusRepo != null && config.sourceToggles.bailiiAndTna) {
             runCatching {
                 localCorpusRepo.searchLocalCorpus(
                     queries = framing.allFourQueries.ifEmpty { framing.statuteTitleKeywords },
@@ -303,42 +314,35 @@ class FederatedAtomSearchClient {
             emptyList()
         }
 
-        val hasStrongLocalCoverage = prioritiseLocalCorpus && localEntries.size >= 3
-        val hasFullLocalCoverage = prioritiseLocalCorpus && localEntries.size >= 5
         val primaryQuery = framing.allFourQueries.firstOrNull().orEmpty()
 
         val tnaDeferred = if (config.sourceToggles.bailiiAndTna) {
             async(Dispatchers.IO) {
-                val queryLimit = when {
-                    hasFullLocalCoverage -> 1
-                    hasStrongLocalCoverage -> 2
-                    else -> 4
-                }
-                val queries = framing.allFourQueries.take(queryLimit)
+                val queries = framing.allFourQueries.take(4)
                 val allHits = queries.map { q ->
                     async { fetchTnaFeedForQuery(q, corsProxyUrl) }
                 }.awaitAll().flatten()
                 allHits
                     .distinctBy { it.url.ifBlank { it.title.lowercase() } }
-                    .take(if (hasStrongLocalCoverage) 5 else 10)
+                    .take(10)
             }
         } else {
             async { emptyList() }
         }
 
-        val govUkDeferred = if (config.sourceToggles.bailiiAndTna && !hasFullLocalCoverage && primaryQuery.isNotBlank()) {
+        val govUkDeferred = if (config.sourceToggles.bailiiAndTna && primaryQuery.isNotBlank()) {
             async(Dispatchers.IO) { fetchGovUkTribunalDecisions(primaryQuery, corsProxyUrl) }
         } else {
             async { emptyList() }
         }
 
-        val judiciaryDeferred = if (config.sourceToggles.bailiiAndTna && !hasFullLocalCoverage && primaryQuery.isNotBlank()) {
+        val judiciaryDeferred = if (config.sourceToggles.bailiiAndTna && primaryQuery.isNotBlank()) {
             async(Dispatchers.IO) { fetchJudiciaryUkDecisions(primaryQuery, corsProxyUrl) }
         } else {
             async { emptyList() }
         }
 
-        val eurLexDeferred = if (config.sourceToggles.bailiiAndTna && !hasFullLocalCoverage) {
+        val eurLexDeferred = if (config.sourceToggles.bailiiAndTna) {
             async(Dispatchers.IO) {
                 fetchEurLexRetainedEuIfRelevant(framing, config.jurisdictionScope, corsProxyUrl)
             }
@@ -350,7 +354,7 @@ class FederatedAtomSearchClient {
             async(Dispatchers.IO) {
                 val keywords = framing.statuteTitleKeywords
                     .ifEmpty { framing.legalDoctrinesAndIssues.take(2) }
-                    .take(if (hasStrongLocalCoverage) 2 else 3)
+                    .take(3)
                 val allHits = keywords.map { kw ->
                     async {
                         fetchLegislationFeedForKeyword(
@@ -378,7 +382,7 @@ class FederatedAtomSearchClient {
             async { emptyList() }
         }
 
-        val hansardDeferred = if (config.sourceToggles.ukOfficialDatabases && !hasFullLocalCoverage && primaryQuery.isNotBlank()) {
+        val hansardDeferred = if (config.sourceToggles.ukOfficialDatabases && primaryQuery.isNotBlank()) {
             async(Dispatchers.IO) {
                 val actKeyword = framing.statuteTitleKeywords.firstOrNull()?.takeIf { it.contains(' ') && it.length >= 6 }
                 val hansardQuery = actKeyword ?: primaryQuery
@@ -397,11 +401,11 @@ class FederatedAtomSearchClient {
             async { emptyList() }
         }
 
-        val sortedTna = tnaDeferred.await()
+        val rawSortedTna = tnaDeferred.await()
             .sortedByDescending { it.publishedOrUpdated }
-        val govUkEntries = govUkDeferred.await()
-        val judiciaryEntries = judiciaryDeferred.await()
-        val eurLexEntries = eurLexDeferred.await()
+        val rawGovUkEntries = govUkDeferred.await()
+        val rawJudiciaryEntries = judiciaryDeferred.await()
+        val rawEurLexEntries = eurLexDeferred.await()
         val rawLegEntries = legDeferred.await()
         val validPitDate = config.pointInTimeDate.trim().takeIf { POINT_IN_TIME_DATE_REGEX.matches(it) }.orEmpty()
         val legEntries = if (validPitDate.isNotEmpty() && rawLegEntries.isNotEmpty()) {
@@ -413,7 +417,14 @@ class FederatedAtomSearchClient {
         val hansardEntries = hansardDeferred.await()
         val gazetteEntries = gazetteDeferred.await()
 
-        val citedInTna = if (config.sourceToggles.bailiiAndTna && sortedTna.isNotEmpty() && !hasFullLocalCoverage) {
+        // Deduplicate already-uncovered Local Corpus cases out of live sweeps BEFORE fetching extra XML or sending tokens to AI
+        val (localEntriesAfterTna, sortedTna, tnaSkipped) = deduplicateAgainstLocalCorpus(initialLocalEntries, rawSortedTna)
+        val (localEntriesAfterGov, govUkEntries, govSkipped) = deduplicateAgainstLocalCorpus(localEntriesAfterTna, rawGovUkEntries)
+        val (localEntriesAfterJud, judiciaryEntries, judSkipped) = deduplicateAgainstLocalCorpus(localEntriesAfterGov, rawJudiciaryEntries)
+        val (localEntriesAfterEur, eurLexEntries, eurSkipped) = deduplicateAgainstLocalCorpus(localEntriesAfterJud, rawEurLexEntries)
+
+        // Only trace citations from NEW TNA judgments not already covered by the Local Corpus Vault
+        val citedInTna = if (config.sourceToggles.bailiiAndTna && sortedTna.isNotEmpty()) {
             sortedTna.take(2).map { entry ->
                 async(Dispatchers.IO) {
                     fetchCitedCasesFromTnaJudgment(entry, corsProxyUrl)
@@ -423,7 +434,7 @@ class FederatedAtomSearchClient {
             emptyList()
         }
 
-        // Auto-cache newly fetched live rulings into local FTS4 SQLite vault for future 0-token reuse
+        // Auto-cache only newly uncovered live rulings into local FTS4 SQLite vault for future 0-token reuse
         if (localCorpusRepo != null && (sortedTna.isNotEmpty() || govUkEntries.isNotEmpty() || judiciaryEntries.isNotEmpty())) {
             runCatching {
                 autoCacheLiveEntries(
@@ -436,8 +447,8 @@ class FederatedAtomSearchClient {
             }
         }
 
-        // Token & Quota Saving: skip paid/quota external Tavily grounding when local open corpora already provide strong coverage
-        val (bailiiWebHits, tavilyQueries) = if (tavilyApiKey.isNotBlank() && !hasStrongLocalCoverage) {
+        // Always run Tavily when a key is provided so additional BAILII & commentary authorities are found alongside local hits
+        val (rawBailiiWebHits, tavilyQueries) = if (tavilyApiKey.isNotBlank()) {
             runTavilyBailiiAndCommentarySearch(
                 framing = framing,
                 config = config,
@@ -447,6 +458,7 @@ class FederatedAtomSearchClient {
         } else {
             emptyList<FederatedFeedEntry>() to emptyList()
         }
+        val (finalLocalEntries, bailiiWebHits, tavilySkipped) = deduplicateAgainstLocalCorpus(localEntriesAfterEur, rawBailiiWebHits)
 
         FederatedSweepBundle(
             tnaEntries = sortedTna,
@@ -454,7 +466,7 @@ class FederatedAtomSearchClient {
             citedAuthoritiesInTna = citedInTna,
             bailiiWebGroundingEntries = bailiiWebHits,
             tavilyQueriesExecuted = tavilyQueries,
-            localCorpusEntries = localEntries,
+            localCorpusEntries = finalLocalEntries,
             govUkTribunalEntries = govUkEntries,
             judiciaryEntries = judiciaryEntries,
             eurLexEntries = eurLexEntries,
@@ -462,8 +474,81 @@ class FederatedAtomSearchClient {
             hansardEntries = hansardEntries,
             gazetteEntries = gazetteEntries,
             pointInTimeDateUsed = validPitDate,
-            skippedExternalGroundingForLocalSavings = hasStrongLocalCoverage
+            skippedExternalGroundingForLocalSavings = false,
+            localDedupSkippedCount = tnaSkipped + govSkipped + judSkipped + eurSkipped + tavilySkipped
         )
+    }
+
+    internal data class LocalCorpusDedupResult(
+        val enrichedLocalEntries: List<FederatedFeedEntry>,
+        val uncoveredLiveEntries: List<FederatedFeedEntry>,
+        val skippedDuplicateCount: Int
+    )
+
+    internal fun deduplicateAgainstLocalCorpus(
+        localEntries: List<FederatedFeedEntry>,
+        liveEntries: List<FederatedFeedEntry>
+    ): LocalCorpusDedupResult {
+        if (localEntries.isEmpty() || liveEntries.isEmpty()) {
+            return LocalCorpusDedupResult(localEntries, liveEntries, 0)
+        }
+        val enrichedLocal = localEntries.toMutableList()
+        val urlIndex = mutableMapOf<String, Int>()
+        val neutralIndex = mutableMapOf<String, Int>()
+        val titleIndex = mutableMapOf<String, Int>()
+
+        enrichedLocal.forEachIndexed { idx, entry ->
+            normalizedCaseUrlKey(entry.url)?.let { urlIndex.putIfAbsent(it, idx) }
+            extractCaseNeutralKey(entry.title)?.let { neutralIndex.putIfAbsent(it, idx) }
+            normalizedCaseTitleKey(entry.title)?.let { titleIndex.putIfAbsent(it, idx) }
+        }
+
+        val uncovered = mutableListOf<FederatedFeedEntry>()
+        var skipped = 0
+        for (live in liveEntries) {
+            val matchIdx = normalizedCaseUrlKey(live.url)?.let { urlIndex[it] }
+                ?: extractCaseNeutralKey(live.title)?.let { neutralIndex[it] }
+                ?: normalizedCaseTitleKey(live.title)?.let { titleIndex[it] }
+            if (matchIdx != null) {
+                skipped++
+                val existing = enrichedLocal[matchIdx]
+                val upgradeUrl = live.url.startsWith("http", ignoreCase = true) &&
+                    (existing.url.isBlank() || (
+                        !existing.url.contains("caselaw.nationalarchives.gov.uk", ignoreCase = true) &&
+                            live.url.contains("caselaw.nationalarchives.gov.uk", ignoreCase = true)
+                        ))
+                if (upgradeUrl) {
+                    enrichedLocal[matchIdx] = existing.copy(url = live.url)
+                    normalizedCaseUrlKey(live.url)?.let { urlIndex.putIfAbsent(it, matchIdx) }
+                }
+            } else {
+                uncovered += live
+            }
+        }
+        return LocalCorpusDedupResult(enrichedLocal, uncovered, skipped)
+    }
+
+    private fun normalizedCaseUrlKey(rawUrl: String): String? {
+        val cleaned = rawUrl.trim().lowercase()
+            .removeSuffix("/data.xml")
+            .removeSuffix("/data.akn")
+            .trimEnd('/')
+        return cleaned.takeIf { it.startsWith("http") }
+    }
+
+    private fun extractCaseNeutralKey(title: String): String? =
+        NEUTRAL_CITATION_FINDER.find(title.uppercase())?.value
+            ?.replace(Regex("\\s+"), " ")
+            ?.trim()
+
+    private fun normalizedCaseTitleKey(title: String): String? {
+        val stripped = title
+            .replace(NEUTRAL_CITATION_FINDER, " ")
+            .replace(LAW_REPORT_CITATION_FINDER, " ")
+            .replace(Regex("\\([^)]*\\)|\\[[^]]*]"), " ")
+            .lowercase()
+            .replace(Regex("[^a-z0-9]"), "")
+        return stripped.takeIf { it.length >= 6 }
     }
 
     private fun FederatedFeedEntry.toLocalRecord(

@@ -234,26 +234,49 @@
           <p class="muted-small">Searches your local Open Research Corpora first, then free UK official feeds, and synthesises OSCOLA 4th Edition authorities.</p>
         </div>
         <div class="welcome-grid">
-          <div class="welcome-tile">
-            <div class="welcome-tile-icon">📚</div>
+          <button id="welcomeTileVaultBtn" class="welcome-tile" type="button">
+            <div class="welcome-tile-top">
+              <div class="welcome-tile-icon">📚</div>
+              <span id="welcomeTileVaultBadge" class="welcome-tile-badge">Open Vault</span>
+            </div>
             <strong>Local Vault First</strong>
             <p class="muted-small">Searches LexGLUE, Cambridge Law Corpus &amp; cached rulings in IndexedDB first to save tokens.</p>
-          </div>
-          <div class="welcome-tile">
-            <div class="welcome-tile-icon">⚖</div>
+          </button>
+          <button id="welcomeTileCitatorBtn" class="welcome-tile" type="button">
+            <div class="welcome-tile-top">
+              <div class="welcome-tile-icon">⚖</div>
+              <span class="welcome-tile-badge">Lookup ↗</span>
+            </div>
             <strong>Live Case-Law Citator</strong>
             <p class="muted-small">1-tap <em>Check Good Law</em> verifies subsequent applied, distinguished &amp; adverse TNA rulings.</p>
-          </div>
-          <div class="welcome-tile">
-            <div class="welcome-tile-icon">📜</div>
+          </button>
+          <button id="welcomeTilePitBtn" class="welcome-tile" type="button">
+            <div class="welcome-tile-top">
+              <div class="welcome-tile-icon">📜</div>
+              <span id="welcomeTilePitBadge" class="welcome-tile-badge">Current</span>
+            </div>
             <strong>Point-in-Time Statutes</strong>
             <p class="muted-small">Fetches historical <code>legislation.gov.uk</code> CLML XML wording at any chosen <code>YYYY-MM-DD</code> date.</p>
-          </div>
-          <div class="welcome-tile">
-            <div class="welcome-tile-icon">🏛</div>
+          </button>
+          <button id="welcomeTileUkOfficialBtn" class="welcome-tile selected" type="button" aria-pressed="true">
+            <div class="welcome-tile-top">
+              <div class="welcome-tile-icon">🏛</div>
+              <span id="welcomeTileUkOfficialBadge" class="welcome-tile-badge">Selected</span>
+            </div>
             <strong>HMRC, Hansard &amp; Gazette</strong>
             <p class="muted-small">Pulls HMRC Internal Manuals, modern Hansard (Commons &amp; Lords debates + written statements) &amp; Gazette notices.</p>
+          </button>
+        </div>
+        <div id="quickCitatorBox" class="instructions-box hidden" style="margin-top:12px;">
+          <div class="sidebar-row-between">
+            <h4 style="margin:0;">Good-Law Citator Lookup (0 AI Tokens)</h4>
+            <button id="closeQuickCitatorBtn" class="link-btn" type="button">Close</button>
           </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px;">
+            <input id="quickCitatorInput" type="text" placeholder="Case name or neutral citation (e.g. [2015] UKSC 11)" style="flex:1;min-width:220px;" />
+            <button id="runQuickCitatorBtn" class="btn-primary" type="button" style="padding:8px 14px;">Check Good Law</button>
+          </div>
+          <div id="quickCitatorOutput" style="margin-top:8px;"></div>
         </div>
       </section>
     </main>
@@ -437,8 +460,8 @@
       <div class="modal-body">
         <label class="toggle-card" style="margin-bottom:10px;">
           <div>
-            <div class="toggle-title">Search Local Corpora FIRST (Token Saver)</div>
-            <div class="toggle-sub">Searches imported open corpora &amp; cached rulings in IndexedDB first. When &ge;3 local hits match, redundant Tavily &amp; Google Search Grounding quota calls are skipped automatically.</div>
+            <div class="toggle-title">Search Local Corpora FIRST (Smart Dedup)</div>
+            <div class="toggle-sub">Searches imported open corpora &amp; cached rulings in IndexedDB first, then continues live searches across TNA, GOV.UK &amp; Tavily while skipping duplicate re-fetches/tokens and ranking all authorities together.</div>
           </div>
           <input type="checkbox" id="prioritiseLocalCorpusToggle" checked />
         </label>

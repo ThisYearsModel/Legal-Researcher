@@ -47,6 +47,10 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
 5. ANTI-HALLUCINATION & SOURCE PRIORITY:
 - Only cite cases, statutes, paragraph numbers, and URLs relevant to the scenario and verified by Google Search Grounding, supplied National Archives / legislation.gov.uk Atom feeds, or established English & Welsh legal authority. Never invent citations, volume numbers, page numbers, or URLs.
 - Prioritise caselaw.nationalarchives.gov.uk (newest 2001–present rulings) and legislation.gov.uk first, then bailii.org for older cited precedents and commentary.
+
+6. MULTI-ISSUE COMPLETENESS ACROSS EVERY FACTUAL LIMB:
+- Break every scenario into ALL distinct transactions, parties, or separate events (including "Separately..." clauses). NEVER stop after analysing only the primary contract formation point when additional facts trigger distinct doctrines (such as acceptance by silence, unsolicited goods/inertia selling, consumer statutory rights, exclusion clauses, or limitation).
+- Dedicate an explicit `analysisSections` heading, `framing.legalDoctrinesAndIssues` entry, and relevant `cases`/`statutes` to EACH limb, even if Step 0 Local Corpora or live feeds only matched one of the limbs.
 """
 
     // Firebase AI Logic Schemas
@@ -364,7 +368,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         }
 
         if (localCorpusEntries.isNotEmpty()) {
-            appendLine("STEP 0 RESULTS — LOCAL OFFLINE CASE-LAW & OPEN RESEARCH CORPORA (SEARCHED FIRST · 0 API TOKENS — PRIORITISE GROUNDING FROM THESE FIRST):")
+            appendLine("STEP 0 RESULTS — LOCAL OFFLINE CASE-LAW & OPEN RESEARCH CORPORA (ALREADY UNCOVERED LOCALLY · DUPLICATES EXCLUDED BELOW — MERGE & RANK WITH ALL NEW AUTHORITIES):")
             localCorpusEntries.forEachIndexed { idx, entry ->
                 appendLine("${idx + 1}. ${entry.title} | Court: ${entry.courtOrLegislationType} | Date: ${entry.publishedOrUpdated} | Corpus: ${entry.sweepSource}${if (entry.url.isNotBlank()) " | URL: ${entry.url}" else ""}")
                 if (entry.summary.isNotBlank()) appendLine("   Excerpt: ${entry.summary}")
@@ -435,9 +439,10 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
 
         appendLine("AUTHORITY CASCADE & FRAMING REQUIREMENTS:")
         appendLine("- FRAMING (`framing`): Extract 3–6 chronologicalMaterialFacts, specific legalDoctrinesAndIssues, causesOfActionAndProtections, limitationAlerts, EXACTLY 2 statutorySearchQueries, EXACTLY 2 commonLawSearchQueries, and 2–3 short statuteTitleKeywords.")
-        appendLine("- STEP A (LOCAL CORPORA & TNA FIRST): Ground `executiveSummary` and `analysisSections` FIRST in Step 0 Local Open Corpora hits and newest relevant rulings from The National Archives (caselaw.nationalarchives.gov.uk, 2015–present and 2001–present), GOV.UK Tribunals, and Judiciary.uk before relying on pre-2001 cases.")
+        appendLine("- MULTI-ISSUE COMPLETENESS: Address EVERY distinct factual limb, separate transaction (e.g. 'Separately...'), and pre-extracted doctrine/statute in `executiveSummary`, `analysisSections`, `cases`, and `statutes`, even when Step 0 Local Corpora hits only cover part of the scenario.")
+        appendLine("- STEP A (LOCAL CORPORA + ALL NEW LIVE TNA/GOV.UK/JUDICIARY AUTHORITIES): Combine relevant hits already uncovered in Step 0 Local Open Corpora WITH all newly retrieved rulings in Sweep 1 (caselaw.nationalarchives.gov.uk 2001–present), Sweep 1B (GOV.UK Tribunals / Judiciary.uk), and Sweep 3 (Tavily/BAILII). Include ALL relevant authorities across issues—do not drop higher or newer live authorities just because Step 0 matches exist.")
         appendLine("- STEP B (EXHAUST TNA -> BAILII BACKWARD-CITATION TRACING): Once local/TNA case law is exhausted, use BAILII (`site:bailii.org`) to retrieve foundational or qualifying precedents CITED INSIDE those newest judgments (including those listed above), plus pre-2001 landmarks where newer law leaves a gap.")
-        appendLine("- STEP C (COMPLETE ARGUMENT & COUNTER-ARGUMENT LINEAGE): Show how newer TNA decisions apply, extend, qualify, or distinguish BAILII-traced precedents for BOTH primary arguments and counter-arguments. Merge and deduplicate all sources, sorted Tier 1 -> Tier 5 and newest-first within each tier, auditing court rank, age, subsequent treatment, and statutory supersession.")
+        appendLine("- STEP C (COMPLETE ARGUMENT & AUTHORITY RANKING): Show how newer TNA decisions apply, extend, qualify, or distinguish BAILII-traced precedents for BOTH primary arguments and counter-arguments. Merge and deduplicate ALL relevant authorities, sorted strictly by precedent authority Tier 1 -> Tier 5 and newest-first within each tier, auditing court rank, age, subsequent treatment, and statutory supersession.")
         appendLine()
         appendLine("WORKSPACE CONTROLS (MUST OBEY STRICTLY):")
         when (config.researchMode) {
@@ -501,6 +506,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     const val COMPACT_SYSTEM_INSTRUCTION: String = """
 You are an expert English & Welsh legal research assistant strictly enforcing stare decisis (Tier 1 UKSC/UKHL -> Tier 2 EWCA -> Tier 3 EWHC -> Tier 4 UKUT/EAT -> Tier 5 UKPC/Scot/NI/Commonwealth/EU marked PERSUASIVE ONLY) and OSCOLA 4th Edition rules (*Party v Party* [Year] Report; footnotes end with '.', standalone citations & tables do NOT).
 Prioritise Step 0 Local Open Corpora hits and newest binding or persuasive authorities first (TNA 2001–present, GOV.UK tribunals, Judiciary.uk). Only turn to BAILII/pre-2001 cases after exhausting local/TNA authorities, or to trace earlier precedents cited inside those newer rulings to build complete arguments and counter-arguments without inventing citations or URLs.
+MULTI-ISSUE COMPLETENESS: Break every scenario into ALL distinct transactions or separate clauses (such as 'Separately...'). Address EVERY limb explicitly in framing, analysisSections, cases, and statutes (e.g. acceptance by silence vs conduct AND unsolicited goods / inertia selling / statutory consumer protections)—never drop a separate limb just because retrieved Step 0 hits focus on an earlier limb.
 """
 
     fun buildCompactSingleCallPrompt(
@@ -513,7 +519,8 @@ Prioritise Step 0 Local Open Corpora hits and newest binding or persuasive autho
         localCorpusEntries: List<FederatedFeedEntry> = emptyList(),
         extraTribunalAndJudiciaryEntries: List<FederatedFeedEntry> = emptyList(),
         ukOfficialEntries: List<FederatedFeedEntry> = emptyList(),
-        pointInTimeDate: String = ""
+        pointInTimeDate: String = "",
+        localHints: IssueFraming? = null
     ): String = buildString {
         appendLine("Produce a complete English & Welsh Legal Research Pack JSON (including `framing`) for this scenario.")
         appendLine()
@@ -521,13 +528,35 @@ Prioritise Step 0 Local Open Corpora hits and newest binding or persuasive autho
         appendLine("MODE: ${config.researchMode.displayName} | SCOPE: ${config.jurisdictionScope.displayName}${if (pointInTimeDate.isNotBlank()) " | STATUTES AS AT: $pointInTimeDate" else ""}")
         appendLine("TOGGLES: cases=${config.sourceToggles.bailiiAndTna}, statutes=${config.sourceToggles.legislationGovUk}, commentary=${config.sourceToggles.openAccessCommentary}, ukOfficial=${config.sourceToggles.ukOfficialDatabases}")
 
+        if (localHints != null) {
+            val hasCompactHints = localHints.legalDoctrinesAndIssues.isNotEmpty() ||
+                localHints.causesOfActionAndProtections.isNotEmpty() ||
+                localHints.limitationAlerts.isNotEmpty() ||
+                localHints.statuteTitleKeywords.isNotEmpty()
+            if (hasCompactHints) {
+                appendLine("PRE-SPOTTED DOCTRINES & STATUTES TO ADDRESS:")
+                if (localHints.legalDoctrinesAndIssues.isNotEmpty()) {
+                    appendLine("- Doctrines/Issues: ${localHints.legalDoctrinesAndIssues.joinToString("; ")}")
+                }
+                if (localHints.causesOfActionAndProtections.isNotEmpty()) {
+                    appendLine("- Causes/Defences: ${localHints.causesOfActionAndProtections.joinToString("; ")}")
+                }
+                if (localHints.limitationAlerts.isNotEmpty()) {
+                    appendLine("- Limitation: ${localHints.limitationAlerts.joinToString("; ")}")
+                }
+                if (localHints.statuteTitleKeywords.isNotEmpty()) {
+                    appendLine("- Statute Keywords: ${localHints.statuteTitleKeywords.joinToString(", ")}")
+                }
+            }
+        }
+
         val compactLens = buildSpecialistLensBlock(config, maxCustomChars = 2_000)
         if (compactLens.isNotBlank()) {
             appendLine(compactLens)
         }
 
         if (localCorpusEntries.isNotEmpty()) {
-            appendLine("STEP 0 LOCAL OPEN CORPORA (PRIORITISE FIRST · 0 TOKEN RETRIEVAL):")
+            appendLine("STEP 0 LOCAL OPEN CORPORA (ALREADY UNCOVERED · DEDUPED FROM FEEDS BELOW — MERGE & RANK WITH NEW HITS):")
             localCorpusEntries.take(6).forEachIndexed { idx, e ->
                 appendLine("${idx + 1}. ${e.title} (${e.courtOrLegislationType}, ${e.publishedOrUpdated}) ${e.url}")
                 if (e.summary.isNotBlank()) appendLine("   ${e.summary.take(240)}")
@@ -578,7 +607,8 @@ Prioritise Step 0 Local Open Corpora hits and newest binding or persuasive autho
         appendLine()
         appendLine("RULES:")
         appendLine("- Populate `framing`: 3-5 facts, doctrines, causes/defences, limitation alerts, 2 statutory queries, 2 common-law queries, 2-3 statute keywords.")
-        appendLine("- If cases=true, ground first in Step 0 Local Open Corpora + newest TNA/GOV.UK/Judiciary authorities; only fall back to BAILII after exhausting them or to retrieve earlier precedents cited inside those newer rulings (5-8 authorities total, ranked Tier 1->5 and newest-first within each tier). Keep each field concise (1-2 crisp sentences).")
+        appendLine("- MULTI-ISSUE COMPLETENESS: Address EVERY distinct factual limb/transaction in the scenario (especially separate 'Separately...' events) and every pre-spotted doctrine/statute above with dedicated `analysisSections`, `cases`, and `statutes`—even when Step 0 Local Corpora only hit one issue.")
+        appendLine("- If cases=true, return ALL relevant authorities combining Step 0 Local Open Corpora with newly retrieved TNA/GOV.UK/Judiciary/BAILII hits (6-12 authorities total when multiple issues/sources match), ranked strictly by authority Tier 1->5 and newest-first within each tier. Keep each field concise (1-2 crisp sentences).")
         appendLine("- Include all cited cases in `oscolaFootnotes` (ending with '.') and `tableOfCases` (no trailing '.').")
     }
 

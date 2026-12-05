@@ -25,6 +25,7 @@ private const val TAG = "OpenAiCompatClient"
 class OpenAiCompatibleRestClient {
 
     private val httpClient = OkHttpClient.Builder()
+        .dns(ResilientDns)
         .protocols(listOf(Protocol.HTTP_1_1))
         .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
         .retryOnConnectionFailure(true)
@@ -49,7 +50,7 @@ class OpenAiCompatibleRestClient {
         val cleanModel = modelName.trim()
         if (cleanModel.isEmpty()) {
             throw IOException(
-                "Please specify a Model ID (for example, openrouter/free, nvidia/llama-3.3-nemotron-super-49b-v1.5, @cf/meta/llama-3.3-70b-instruct-fp8-fast, openai/gpt-oss-120b, or llama3.1:8b)."
+                "Please specify a Model ID (for example, openrouter/free, meta/llama-3.3-70b-instruct, @cf/meta/llama-3.3-70b-instruct-fp8-fast, openai/gpt-oss-120b, or llama3.1:8b)."
             )
         }
 
@@ -161,10 +162,14 @@ class OpenAiCompatibleRestClient {
             }
         }
 
+        val lowerErrBody = rawBody.lowercase()
         val isModelNotFound = initialNetworkError == null && (
-            code == 404 ||
-                (code == 400 && (rawBody.contains("does not exist", ignoreCase = true) ||
-                    rawBody.contains("model_not_found", ignoreCase = true)))
+            code == 404 || code == 410 ||
+                "end of life" in lowerErrBody ||
+                "no longer available" in lowerErrBody ||
+                "decommissioned" in lowerErrBody ||
+                "not_found_error" in lowerErrBody ||
+                (code == 400 && ("does not exist" in lowerErrBody || "model_not_found" in lowerErrBody))
             )
 
         if (isModelNotFound) {
@@ -194,24 +199,38 @@ class OpenAiCompatibleRestClient {
         } catch (firstErr: IOException) {
             val canFallbackOpenRouterModel = isOpenRouterRouter && code !in setOf(401, 402, 403)
             if (canFallbackOpenRouterModel) {
-                val freeFallback = runCatching {
+                val freeCandidates = runCatching {
                     fetchAvailableModelsInternal(baseUrl, apiKey)
-                        .firstOrNull { id ->
+                        .filter { id ->
                             id.endsWith(":free", ignoreCase = true) &&
-                                !id.equals("openrouter/free", ignoreCase = true)
+                                !id.equals("openrouter/free", ignoreCase = true) &&
+                                !id.contains("thinking", ignoreCase = true) &&
+                                !id.contains("deepseek-r1", ignoreCase = true)
                         }
-                }.getOrNull()
+                        .take(2)
+                }.getOrDefault(emptyList())
 
-                if (freeFallback != null) {
-                    Log.w(TAG, "openrouter/free failed (${firstErr.message}); switching to concrete free model '$freeFallback'")
-                    val retry = invokeWithResponseFormatFallback(freeFallback)
-                    activeModel = freeFallback
-                    extractChatCompletionJson(
-                        httpCode = retry.first,
-                        body = retry.second,
-                        endpoint = endpoint
-                    )
-                } else if (initialNetworkError == null && code !in setOf(401, 402, 403, 413, 429)) {
+                var recovered: Pair<String, String?>? = null
+                var lastErr: IOException = firstErr
+                for (freeFallback in freeCandidates) {
+                    try {
+                        Log.w(TAG, "openrouter/free failed (${lastErr.message}); switching to '$freeFallback'")
+                        val retry = invokeWithResponseFormatFallback(freeFallback)
+                        activeModel = freeFallback
+                        recovered = extractChatCompletionJson(
+                            httpCode = retry.first,
+                            body = retry.second,
+                            endpoint = endpoint
+                        )
+                        break
+                    } catch (candidateErr: IOException) {
+                        lastErr = candidateErr
+                    }
+                }
+
+                if (recovered != null) {
+                    recovered
+                } else if (initialNetworkError == null && code !in setOf(401, 402, 403, 413, 429) && freeCandidates.isEmpty()) {
                     Log.w(TAG, "openrouter/free attempt returned unusable output (${firstErr.message}); retrying once with plain JSON prompt")
                     val retry = executeCallWithConnectionRetry(activeModel, includeResponseFormat = false)
                     extractChatCompletionJson(
@@ -220,7 +239,7 @@ class OpenAiCompatibleRestClient {
                         endpoint = endpoint
                     )
                 } else {
-                    throw firstErr
+                    throw lastErr
                 }
             } else {
                 throw firstErr
@@ -354,11 +373,11 @@ class OpenAiCompatibleRestClient {
         return filtered.sortedBy { id ->
             val lower = id.lowercase()
             when {
+                "thinking" in lower || "deepseek-r1" in lower -> 8
                 lower.endsWith(":free") && ("llama-3.3-70b" in lower || "mistral-small" in lower || "gemma-3-27b" in lower || "gpt-oss-120b" in lower || "qwen3-next" in lower || "qwen" in lower) -> 0
-                lower.endsWith(":free") && ("deepseek-r1" in lower || "thinking" in lower) -> 2
                 lower == "openrouter/free" || lower.endsWith(":free") -> 1
-                "nemotron-super-49b" in lower || "@cf/meta/llama-3.3-70b" in lower -> 1
-                "gpt-oss-120b" in lower || "nemotron" in lower -> 2
+                "meta/llama-3.3-70b-instruct" in lower || "@cf/meta/llama-3.3-70b" in lower -> 1
+                "gpt-oss-120b" in lower || "nemotron-3.5-super" in lower -> 2
                 "qwen" in lower -> 3
                 "llama-4" in lower || "llama-3.3" in lower -> 4
                 "gpt-oss-20b" in lower -> 5
@@ -424,9 +443,12 @@ class OpenAiCompatibleRestClient {
     }
 
     internal fun extractJsonObjectString(rawContent: String): String {
-        val trimmed = rawContent.trim()
+        val withoutThink = rawContent
+            .replace(Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("<think>[\\s\\S]*$", RegexOption.IGNORE_CASE), "")
+            .trim()
         val fenceRegex = Regex("```(?:json)?\\s*([\\s\\S]*?)```", RegexOption.IGNORE_CASE)
-        val unfenced = fenceRegex.find(trimmed)?.groupValues?.get(1)?.trim() ?: trimmed
+        val unfenced = fenceRegex.find(withoutThink)?.groupValues?.get(1)?.trim() ?: withoutThink
         val firstBrace = unfenced.indexOf('{')
         val lastBrace = unfenced.lastIndexOf('}')
         return if (firstBrace >= 0 && lastBrace > firstBrace) {

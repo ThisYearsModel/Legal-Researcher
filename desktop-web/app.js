@@ -862,6 +862,25 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       playbook: cfg.playbook
     }));
     updateStatusPill();
+    syncWelcomeTileStates();
+  }
+
+  function syncWelcomeTileStates() {
+    const pitDate = (el('pointInTimeDateInput')?.value || '').trim();
+    const pitBtn = el('welcomeTilePitBtn');
+    const pitBadge = el('welcomeTilePitBadge');
+    if (pitBtn && pitBadge) {
+      pitBtn.classList.toggle('selected', Boolean(pitDate));
+      pitBadge.textContent = pitDate ? `As at ${pitDate}` : 'Current';
+    }
+    const ukOfficialChecked = el('toggleUkOfficial') ? el('toggleUkOfficial').checked : true;
+    const ukBtn = el('welcomeTileUkOfficialBtn');
+    const ukBadge = el('welcomeTileUkOfficialBadge');
+    if (ukBtn && ukBadge) {
+      ukBtn.classList.toggle('selected', ukOfficialChecked);
+      ukBtn.setAttribute('aria-pressed', String(ukOfficialChecked));
+      ukBadge.textContent = ukOfficialChecked ? 'Selected' : 'Off';
+    }
   }
 
   function loadWorkspacePrefs() {
@@ -894,6 +913,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     }
     syncPlaybookSidebarUi();
     updateStatusPill();
+    syncWelcomeTileStates();
   }
 
   function getProvider() {
@@ -979,7 +999,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
 
     addCandidate({ id: 'gemini', label: 'Google AI Studio', isGemini: true, apiKey: geminiKey });
     addCandidate({ id: 'openrouter', label: 'OpenRouter Free', isGemini: false, baseUrl: 'https://openrouter.ai/api/v1', modelName: 'openrouter/free', apiKey: vault.openrouter });
-    addCandidate({ id: 'nvidia_nim', label: 'NVIDIA NIM', isGemini: false, baseUrl: 'https://integrate.api.nvidia.com/v1', modelName: 'nvidia/llama-3.3-nemotron-super-49b-v1.5', apiKey: vault.nvidia });
+    addCandidate({ id: 'nvidia_nim', label: 'NVIDIA NIM', isGemini: false, baseUrl: 'https://integrate.api.nvidia.com/v1', modelName: 'meta/llama-3.3-70b-instruct', apiKey: vault.nvidia });
     if (vault.cloudflareAccountId && vault.cloudflareToken) {
       addCandidate({
         id: 'cloudflare_ai',
@@ -1091,9 +1111,17 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     const explicitActKeywords = Array.from(new Set(actMatches.map((a) => a.replace(/\s+Act\s+\d{4}$/i, '').trim()).filter(Boolean))).slice(0, 3);
     const lower = query.toLowerCase();
 
+    const matchesLegalTrigger = (lowerText, trigger) => {
+      const isPrefix = trigger.endsWith('*');
+      const clean = isPrefix ? trigger.slice(0, -1) : trigger;
+      const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const re = new RegExp(isPrefix ? `\\b${escaped}` : `\\b${escaped}\\b`, 'i');
+      return re.test(lowerText);
+    };
+
     const synonymRules = [
       {
-        triggers: ['deposit', 'landlord', 'tenant', 'tenancy', 'rent', 'evict', 'section 21', 's 21', 'lock'],
+        triggers: ['tenancy deposit', 'rental deposit', 'deposit protection', 'landlord', 'tenant', 'tenancy', 'rent', 'evict*', 'section 21', 's 21', 'changed the locks', 'locked out'],
         doctrine: 'Residential tenancy & deposit protection',
         cause: 'Housing Act 2004 ss 213–215; Protection from Eviction Act 1977',
         statQuery: 'Housing Act 2004 tenancy deposit Protection from Eviction',
@@ -1109,7 +1137,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         keywords: ['Landlord and Tenant', 'Homes (Fitness for Human Habitation)']
       },
       {
-        triggers: ['fired', 'sacked', 'dismiss', 'redundant', 'redundancy', 'whistleblow', 'tribunal', 'constructive', 'resign'],
+        triggers: ['fired', 'sacked', 'dismiss*', 'redundant', 'redundancy', 'whistleblow*', 'employment tribunal', 'constructive dismissal', 'resign*'],
         doctrine: 'Unfair dismissal & workplace protections',
         cause: 'Employment Rights Act 1996 unfair dismissal / s 43A whistleblowing',
         statQuery: 'Employment Rights Act 1996 unfair dismissal whistleblowing',
@@ -1118,7 +1146,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         limitation: 'Employment Tribunal: 3 months less 1 day (ACAS early conciliation required)'
       },
       {
-        triggers: ['discriminat', 'harass', 'disability', 'reasonable adjustment', 'pregnant', 'maternity', 'race', 'sex', 'age'],
+        triggers: ['discriminat*', 'harass*', 'disability', 'reasonable adjustment*', 'pregnant', 'maternity', 'race discrimination', 'racial', 'sex discrimination', 'age discrimination', 'equal pay', 'protected characteristic*', 'equality act'],
         doctrine: 'Equality & unlawful discrimination',
         cause: 'Equality Act 2010 direct/indirect discrimination & s 20 adjustments',
         statQuery: 'Equality Act 2010 discrimination reasonable adjustments',
@@ -1127,7 +1155,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         limitation: 'Equality Act claim: 3 months (ET) or 6 months (County Court)'
       },
       {
-        triggers: ['contractor', 'ir35', 'freelance', 'personal service company', 'substitution', 'self-employed', 'gig'],
+        triggers: ['contractor', 'ir35', 'freelance*', 'personal service company', 'substitution', 'self-employed', 'gig economy', 'off-payroll'],
         doctrine: 'Employment status & off-payroll IR35',
         cause: 'ITEPA 2003 Pt 2 Ch 8/10; Employment Rights Act 1996 s 230',
         statQuery: 'ITEPA 2003 off-payroll employment status substitution',
@@ -1135,7 +1163,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         keywords: ['Income Tax (Earnings and Pensions)', 'Employment Rights']
       },
       {
-        triggers: ['faulty', 'refund', 'defective', 'repair', 'consumer', 'warranty', 'bought', 'shop', 'online order', 'delivery'],
+        triggers: ['faulty', 'refund', 'defective goods', 'defective product', 'defective item', 'satisfactory quality', 'fit for purpose', 'not as described', 'warranty', 'consumer rights', 'refused to repair', 'repair or replacement'],
         doctrine: 'Consumer goods & statutory implied quality',
         cause: 'Consumer Rights Act 2015 ss 9–11, 20–24, 49, 62',
         statQuery: 'Consumer Rights Act 2015 satisfactory quality refund',
@@ -1143,7 +1171,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         keywords: ['Consumer Rights']
       },
       {
-        triggers: ['unsolicited', 'silence', 'invoice', 'inertia', 'offer', 'accept', 'postal', 'revocation'],
+        triggers: ['unsolicited', 'silence', 'invoice', 'inertia selling', 'offer*', 'accept*', 'postal rule', 'revocation', 'counter-offer'],
         doctrine: 'Contract formation, acceptance by silence & inertia selling',
         cause: 'Consumer Contracts Regulations 2013; Consumer Rights Act 2015',
         statQuery: 'Consumer Contracts Regulations inertia selling unsolicited goods',
@@ -1151,7 +1179,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         keywords: ['Consumer Rights', 'Consumer Contracts']
       },
       {
-        triggers: ['indemnity', 'liability cap', 'exclusion', 'penalty', 'liquidated', 'auto-renew', 'misrepresent', 'misleading', 'false statement'],
+        triggers: ['indemnity', 'liability cap', 'exclusion clause', 'limitation of liability', 'penalty clause', 'liquidated damages', 'auto-renew*', 'misrepresent*', 'misleading', 'false statement'],
         doctrine: 'Contractual risk allocation, exclusion clauses & misrepresentation',
         cause: 'Unfair Contract Terms Act 1977; Misrepresentation Act 1967',
         statQuery: 'Unfair Contract Terms Act 1977 Misrepresentation Act 1967',
@@ -1159,7 +1187,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         keywords: ['Unfair Contract Terms', 'Misrepresentation']
       },
       {
-        triggers: ['negligen', 'dry rot', 'surveyor', 'valuer', 'slip', 'trip', 'fell', 'injury', 'injured', 'duty of care', 'medical', 'hospital'],
+        triggers: ['negligen*', 'dry rot', 'surveyor', 'valuer', 'slipped', 'tripped', 'fell over', 'trip hazard', 'slip hazard', 'personal injury', 'injured', 'duty of care', 'medical negligence', 'clinical negligence'],
         doctrine: "Negligence, occupiers' liability & duty of care",
         cause: "Occupiers' Liability Act 1957; Latent Damage Act 1986",
         statQuery: 'Occupiers Liability Act 1957 Limitation Act 1980 latent damage',
@@ -1176,7 +1204,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         keywords: ['Data Protection']
       },
       {
-        triggers: ['defam', 'libel', 'slander', 'reputation', 'review', 'accusation', 'post online'],
+        triggers: ['defam*', 'libel', 'slander', 'reputation', 'defamatory review', 'fake review', 'online accusation'],
         doctrine: 'Defamation & serious harm threshold',
         cause: 'Defamation Act 2013 ss 1–4',
         statQuery: 'Defamation Act 2013 serious harm honest opinion',
@@ -1185,7 +1213,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         limitation: 'Limitation Act 1980 s 4A: 1 year strict limitation for defamation'
       },
       {
-        triggers: ['council', 'local authority', 'home office', 'secretary of state', 'judicial review', 'planning', 'unlawful decision', 'ultra vires'],
+        triggers: ['council', 'local authority', 'home office', 'secretary of state', 'judicial review', 'planning permission', 'planning appeal', 'unlawful decision', 'ultra vires'],
         doctrine: 'Public law judicial review & procedural fairness',
         cause: 'Senior Courts Act 1981 s 31; Human Rights Act 1998',
         statQuery: 'Senior Courts Act 1981 judicial review Human Rights Act',
@@ -1194,7 +1222,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         limitation: 'CPR r 54.5: Judicial review must be filed promptly and within 3 months (6 weeks planning)'
       },
       {
-        triggers: ['noise', 'smell', 'boundary', 'fence', 'right of way', 'easement', 'trespass', 'neighbour', 'neighbor', 'overhang'],
+        triggers: ['noise', 'smell', 'boundary', 'fence', 'right of way', 'easement', 'trespass*', 'neighbour', 'neighbor', 'overhang*'],
         doctrine: 'Private nuisance, trespass & easements',
         cause: 'Law of Property Act 1925 s 62; common law nuisance',
         statQuery: 'Law of Property Act 1925 easement boundary nuisance',
@@ -1202,7 +1230,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         keywords: ['Law of Property']
       },
       {
-        triggers: ['will', 'probate', 'estate', 'inherit', 'executor', 'dependant', 'dependent', 'disinherit'],
+        triggers: ['last will', 'under a will', 'in the will', 'made a will', 'make a will', 'wills', 'probate', 'deceased estate', "deceased's estate", 'residuary estate', 'net estate', 'inherit*', 'executor', 'dependant', 'disinherit*', 'intestacy', 'intestate', 'testamentary'],
         doctrine: 'Succession, wills & family provision',
         cause: 'Inheritance (Provision for Family and Dependants) Act 1975',
         statQuery: 'Inheritance Provision for Family and Dependants Act 1975',
@@ -1211,7 +1239,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         limitation: '1975 Act s 4: 6 months from grant of probate/representation'
       },
       {
-        triggers: ['divorce', 'matrimonial', 'spouse', 'maintenance', 'custody', 'child arrangements', 'prenup'],
+        triggers: ['divorce', 'matrimonial', 'spouse', 'maintenance', 'custody', 'child arrangements', 'prenup*'],
         doctrine: 'Matrimonial financial remedies & family law',
         cause: 'Matrimonial Causes Act 1973 s 25; Children Act 1989',
         statQuery: 'Matrimonial Causes Act 1973 financial remedy sharing',
@@ -1219,7 +1247,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         keywords: ['Matrimonial Causes', 'Children']
       },
       {
-        triggers: ['bankrupt', 'insolven', 'winding up', 'statutory demand', 'liquidat', 'administrator', 'creditor'],
+        triggers: ['bankrupt*', 'insolven*', 'winding up', 'statutory demand', 'liquidat*', 'administrator', 'creditor'],
         doctrine: 'Insolvency & corporate rescue',
         cause: 'Insolvency Act 1986',
         statQuery: 'Insolvency Act 1986 statutory demand winding up',
@@ -1227,7 +1255,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         keywords: ['Insolvency']
       },
       {
-        triggers: ['arrest', 'police', 'assault', 'self-defence', 'self defence', 'theft', 'stolen', 'fraud', 'stop and search'],
+        triggers: ['arrest*', 'police', 'assault', 'self-defence', 'self defence', 'theft', 'stolen', 'fraud', 'stop and search'],
         doctrine: 'Criminal liability, police powers & defences',
         cause: 'PACE 1984; Offences Against the Person Act 1861; Theft Act 1968',
         statQuery: 'Police and Criminal Evidence Act 1984 Theft Act 1968',
@@ -1244,7 +1272,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       }
     ];
 
-    const matchedRules = synonymRules.filter((rule) => rule.triggers.some((t) => lower.includes(t)));
+    const matchedRules = synonymRules.filter((rule) => rule.triggers.some((t) => matchesLegalTrigger(lower, t)));
     const tokens = query
       .replace(/[^A-Za-z0-9\s]/g, ' ')
       .split(/\s+/)
@@ -1956,6 +1984,75 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     return upsertLocalCorpusRecords(records, true);
   }
 
+  function normalizeSweepUrlKey(rawUrl) {
+    const cleaned = String(rawUrl || '').trim().toLowerCase()
+      .replace(/\/data\.(xml|akn)$/i, '')
+      .replace(/\/+$/, '');
+    return /^https?:\/\//i.test(cleaned) ? cleaned : '';
+  }
+
+  function extractSweepNeutralKey(title) {
+    const m = String(title || '').toUpperCase().match(/\[\d{4}\]\s+[A-Z]{2,}(?:\s+[A-Za-z0-9()]+)?\s+\d+/);
+    return m ? m[0].replace(/\s+/g, ' ').trim() : '';
+  }
+
+  function normalizeSweepTitleKey(title) {
+    const stripped = String(title || '')
+      .replace(/\[\d{4}\]\s+[A-Z]{2,}(?:\s+[A-Za-z0-9()]+)?\s+\d+/gi, ' ')
+      .replace(/(?:\[\d{4}\]|\(\d{4}\))\s+(?:\d+\s+)?[A-Z][A-Za-z.\s]{1,12}\d+/g, ' ')
+      .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '');
+    return stripped.length >= 6 ? stripped : '';
+  }
+
+  function deduplicateAgainstLocalCorpus(localEntries, liveEntries) {
+    if (!localEntries.length || !liveEntries.length) {
+      return { enrichedLocal: localEntries, uncovered: liveEntries, skippedCount: 0 };
+    }
+    const enrichedLocal = localEntries.map((e) => ({ ...e }));
+    const urlIdx = new Map();
+    const neutralIdx = new Map();
+    const titleIdx = new Map();
+
+    enrichedLocal.forEach((e, idx) => {
+      const uk = normalizeSweepUrlKey(e.url);
+      if (uk && !urlIdx.has(uk)) urlIdx.set(uk, idx);
+      const nk = extractSweepNeutralKey(e.title);
+      if (nk && !neutralIdx.has(nk)) neutralIdx.set(nk, idx);
+      const tk = normalizeSweepTitleKey(e.title);
+      if (tk && !titleIdx.has(tk)) titleIdx.set(tk, idx);
+    });
+
+    const uncovered = [];
+    let skippedCount = 0;
+    for (const live of liveEntries) {
+      const uk = normalizeSweepUrlKey(live.url);
+      const nk = extractSweepNeutralKey(live.title);
+      const tk = normalizeSweepTitleKey(live.title);
+      const matchIdx = (uk && urlIdx.has(uk)) ? urlIdx.get(uk)
+        : (nk && neutralIdx.has(nk)) ? neutralIdx.get(nk)
+          : (tk && titleIdx.has(tk)) ? titleIdx.get(tk)
+            : undefined;
+      if (matchIdx !== undefined) {
+        skippedCount += 1;
+        const existing = enrichedLocal[matchIdx];
+        const canUpgradeUrl = /^https?:\/\//i.test(String(live.url || '')) && (
+          !existing.url ||
+          (!/caselaw\.nationalarchives\.gov\.uk/i.test(existing.url) && /caselaw\.nationalarchives\.gov\.uk/i.test(live.url))
+        );
+        if (canUpgradeUrl) {
+          existing.url = live.url;
+          const upgradedKey = normalizeSweepUrlKey(live.url);
+          if (upgradedKey) urlIdx.set(upgradedKey, matchIdx);
+        }
+      } else {
+        uncovered.push(live);
+      }
+    }
+    return { enrichedLocal, uncovered, skippedCount };
+  }
+
   async function runSweeps1And2(framing, config, signal) {
     const proxy = getCorsProxy();
     const tavilyKey = getTavilyKey();
@@ -1963,14 +2060,11 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     const allQueries = [...(framing.statutorySearchQueries || []), ...(framing.commonLawSearchQueries || [])];
 
     // Step 0: Search Local Open Research Corpora & Cached Judgments FIRST (0 API tokens)
-    const localCorpusEntries = (config.bailiiAndTna && allQueries.length)
+    const initialLocalEntries = (prioritiseLocal && config.bailiiAndTna && allQueries.length)
       ? await searchLocalCorpus(allQueries, 6)
       : [];
-    const hasStrongLocalCoverage = prioritiseLocal && localCorpusEntries.length >= 3;
-    const hasFullLocalCoverage = prioritiseLocal && localCorpusEntries.length >= 5;
 
-    const tnaQueryLimit = hasFullLocalCoverage ? 1 : hasStrongLocalCoverage ? 2 : 4;
-    const queries = allQueries.slice(0, tnaQueryLimit);
+    const queries = allQueries.slice(0, 4);
     const primaryQuery = allQueries[0] || '';
 
     const tnaPromise = config.bailiiAndTna
@@ -1994,24 +2088,24 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
             return true;
           })
             .sort((a, b) => String(b.published || '').localeCompare(String(a.published || '')))
-            .slice(0, hasStrongLocalCoverage ? 5 : 10);
+            .slice(0, 10);
         })
       : Promise.resolve([]);
 
-    const govUkPromise = (config.bailiiAndTna && !hasFullLocalCoverage && primaryQuery)
+    const govUkPromise = (config.bailiiAndTna && primaryQuery)
       ? fetchGovUkTribunalDecisions(primaryQuery, proxy, signal, 3)
       : Promise.resolve([]);
 
-    const judiciaryPromise = (config.bailiiAndTna && !hasFullLocalCoverage && primaryQuery)
+    const judiciaryPromise = (config.bailiiAndTna && primaryQuery)
       ? fetchJudiciaryUkDecisions(primaryQuery, proxy, signal, 4)
       : Promise.resolve([]);
 
-    const eurLexPromise = (config.bailiiAndTna && !hasFullLocalCoverage)
+    const eurLexPromise = config.bailiiAndTna
       ? fetchEurLexRetainedEuIfRelevant(framing, config.jurisdictionScope, proxy, signal)
       : Promise.resolve([]);
 
     const keywords = (framing.statuteTitleKeywords && framing.statuteTitleKeywords.length)
-      ? framing.statuteTitleKeywords.slice(0, hasStrongLocalCoverage ? 2 : 3)
+      ? framing.statuteTitleKeywords.slice(0, 3)
       : (framing.legalDoctrinesAndIssues || []).slice(0, 2);
 
     const legPromise = config.legislationGovUk
@@ -2046,7 +2140,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       ? framing.statuteTitleKeywords[0]
       : '';
     const hansardQuery = actKeyword || primaryQuery;
-    const hansardPromise = (config.ukOfficialDatabases !== false && !hasFullLocalCoverage && hansardQuery)
+    const hansardPromise = (config.ukOfficialDatabases !== false && hansardQuery)
       ? Promise.all([
           fetchHansardDebates(hansardQuery, proxy, signal),
           fetchWrittenStatements(hansardQuery, proxy, signal)
@@ -2064,7 +2158,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       ? fetchGazetteNotices(primaryQuery, proxy, signal)
       : Promise.resolve([]);
 
-    const [tnaEntries, govUkTribunalEntries, judiciaryEntries, eurLexEntries, rawLegEntries, hmrcEntries, hansardEntries, gazetteEntries] = await Promise.all([
+    const [rawTnaEntries, rawGovUkEntries, rawJudiciaryEntries, rawEurLexEntries, rawLegEntries, hmrcEntries, hansardEntries, gazetteEntries] = await Promise.all([
       tnaPromise,
       govUkPromise,
       judiciaryPromise,
@@ -2082,13 +2176,23 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       ? await enrichLegislationAtPointInTime(rawLegEntries, validPitDate, proxy, signal)
       : rawLegEntries;
 
-    const citedInTna = (config.bailiiAndTna && tnaEntries.length && !hasFullLocalCoverage)
+    // Deduplicate already-uncovered Local Corpus cases out of live sweeps BEFORE fetching XML or sending tokens to AI
+    const d1 = deduplicateAgainstLocalCorpus(initialLocalEntries, rawTnaEntries);
+    const tnaEntries = d1.uncovered;
+    const d2 = deduplicateAgainstLocalCorpus(d1.enrichedLocal, rawGovUkEntries);
+    const govUkTribunalEntries = d2.uncovered;
+    const d3 = deduplicateAgainstLocalCorpus(d2.enrichedLocal, rawJudiciaryEntries);
+    const judiciaryEntries = d3.uncovered;
+    const d4 = deduplicateAgainstLocalCorpus(d3.enrichedLocal, rawEurLexEntries);
+    const eurLexEntries = d4.uncovered;
+
+    const citedInTna = (config.bailiiAndTna && tnaEntries.length)
       ? Array.from(new Set(
           (await Promise.all(tnaEntries.slice(0, 2).map((entry) => fetchCitedCasesFromTnaJudgment(entry, proxy, signal)))).flat()
         )).slice(0, 10)
       : [];
 
-    // Auto-cache newly retrieved TNA, GOV.UK & Judiciary rulings offline for future 0-token searches
+    // Auto-cache only newly uncovered live rulings offline for future 0-token searches
     const citedSummary = citedInTna.slice(0, 5).join('; ');
     const autoRecords = [
       ...tnaEntries.slice(0, 6).map((e) => feedEntryToCorpusRecord(e, 'Auto-Cached TNA Rulings', false, citedSummary)),
@@ -2099,13 +2203,14 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       await upsertLocalCorpusRecords(autoRecords, false);
     }
 
-    // Token & Quota Saving: skip paid/quota Tavily when local open corpora already match >= 3 cases
-    const { bailiiWebEntries, tavilyQueries } = (tavilyKey && !hasStrongLocalCoverage)
+    // Always run Tavily when a key is provided so additional BAILII & commentary authorities are found alongside local hits
+    const { bailiiWebEntries: rawBailiiWebEntries, tavilyQueries } = tavilyKey
       ? await runTavilyBailiiAndCommentarySearch(framing, config, citedInTna, tavilyKey, signal)
       : { bailiiWebEntries: [], tavilyQueries: [] };
+    const d5 = deduplicateAgainstLocalCorpus(d4.enrichedLocal, rawBailiiWebEntries);
 
     return {
-      localCorpusEntries,
+      localCorpusEntries: d5.enrichedLocal,
       tnaEntries,
       govUkTribunalEntries,
       judiciaryEntries,
@@ -2116,9 +2221,10 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       legislationEntries,
       pointInTimeDateUsed: validPitDate,
       citedInTna,
-      bailiiWebEntries,
+      bailiiWebEntries: d5.uncovered,
       tavilyQueries,
-      skippedExternalGroundingForLocalSavings: hasStrongLocalCoverage
+      skippedExternalGroundingForLocalSavings: false,
+      localDedupSkippedCount: d1.skippedCount + d2.skippedCount + d3.skippedCount + d4.skippedCount + d5.skippedCount
     };
   }
 
@@ -2175,16 +2281,18 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
   }
 
   function extractJsonObject(rawText) {
-    const trimmed = String(rawText || '').trim();
-    const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-    const candidate = fenced ? fenced[1].trim() : trimmed;
+    const cleaned = String(rawText || '')
+      .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
+      .trim();
+    const fenced = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    const candidate = fenced ? fenced[1].trim() : cleaned;
     const firstBrace = candidate.indexOf('{');
     const lastBrace = candidate.lastIndexOf('}');
     const slice = firstBrace >= 0 && lastBrace > firstBrace ? candidate.slice(firstBrace, lastBrace + 1) : candidate;
     return JSON.parse(slice);
   }
 
-  const COMPACT_SYSTEM_INSTRUCTION = `You are an expert English & Welsh legal research assistant strictly enforcing stare decisis (Tier 1 UKSC/UKHL -> Tier 2 EWCA -> Tier 3 EWHC -> Tier 4 UKUT/EAT -> Tier 5 UKPC/Scot/NI/Commonwealth marked PERSUASIVE ONLY) and OSCOLA 4th Edition rules (*Party v Party* [Year] Report; footnotes end with '.', standalone citations & tables do NOT). Always lead with the newest binding or persuasive authorities first (TNA 2001–present, especially recent decisions). Only turn to BAILII/pre-2001 cases after exhausting newer TNA authorities, or to trace earlier precedents cited inside those newer TNA rulings to build complete arguments and counter-arguments without inventing citations or URLs.`;
+  const COMPACT_SYSTEM_INSTRUCTION = `You are an expert English & Welsh legal research assistant strictly enforcing stare decisis (Tier 1 UKSC/UKHL -> Tier 2 EWCA -> Tier 3 EWHC -> Tier 4 UKUT/EAT -> Tier 5 UKPC/Scot/NI/Commonwealth marked PERSUASIVE ONLY) and OSCOLA 4th Edition rules (*Party v Party* [Year] Report; footnotes end with '.', standalone citations & tables do NOT). Always lead with the newest binding or persuasive authorities first (TNA 2001–present, especially recent decisions). Only turn to BAILII/pre-2001 cases after exhausting newer TNA authorities, or to trace earlier precedents cited inside those newer TNA rulings to build complete arguments and counter-arguments without inventing citations or URLs. MULTI-ISSUE COMPLETENESS: Break every scenario into ALL distinct transactions or separate clauses (e.g. 'Separately...') and address EVERY limb explicitly in framing, analysisSections, cases, and statutes (including acceptance by silence, unsolicited goods / inertia selling, and statutory consumer protections)—never drop a limb just because retrieved Step 0 hits focus on another limb.`;
 
   const CLOUDFLARE_FREE_CHAT_MODELS = [
     '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
@@ -2329,10 +2437,21 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       }
     }
 
-    const errText = String(data?.error?.message || data?.message || '').toLowerCase();
-    const isModel404 = !initialNetErr && (res.status === 404 || (res.status === 400 && (errText.includes('does not exist') || errText.includes('model_not_found'))));
+    const errText = String(data?.error?.message || data?.detail || data?.message || '').toLowerCase();
+    const isModelUnavailable = !initialNetErr && (
+      res.status === 404 ||
+      res.status === 410 ||
+      errText.includes('end of life') ||
+      errText.includes('no longer available') ||
+      errText.includes('decommissioned') ||
+      errText.includes('not_found_error') ||
+      errText.includes('does not exist') ||
+      errText.includes('model_not_found') ||
+      errText.includes('unknown model') ||
+      errText.includes('no endpoints found')
+    );
 
-    if (isModel404) {
+    if (isModelUnavailable) {
       const liveModels = await fetchOpenAiModels({ baseUrl: resolveModelsUrl(baseUrl), apiKey, signal }).catch(() => []);
       const fallback = liveModels.find((m) => m.toLowerCase() !== String(modelName || '').trim().toLowerCase());
       if (fallback) {
@@ -2351,17 +2470,33 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       const authOrBilling = [401, 402, 403].includes(res?.status) || [401, 402, 403].includes(firstErr?.httpCode);
       if (isOpenRouter && String(activeModel || '').trim().toLowerCase() === 'openrouter/free' && !authOrBilling) {
         const liveModels = await fetchOpenAiModels({ baseUrl: resolveModelsUrl(baseUrl), apiKey, signal }).catch(() => []);
-        const freeFallback = liveModels.find((m) => m.toLowerCase().endsWith(':free') && m.toLowerCase() !== 'openrouter/free');
-        if (freeFallback) {
-          activeModel = freeFallback;
-          const retry = await invokeWithFormatFallback(freeFallback);
-          extracted = parseOpenAiResult(retry.resp, retry.bodyData);
-        } else if (!initialNetErr && ![413, 429].includes(res?.status)) {
+        const freeFallbacks = liveModels
+          .filter((m) => {
+            const lower = m.toLowerCase();
+            return lower.endsWith(':free') && lower !== 'openrouter/free' && !lower.includes('thinking') && !lower.includes('deepseek-r1');
+          })
+          .slice(0, 2);
+        let recovered = null;
+        let lastFallbackErr = firstErr;
+        for (const candidateModel of freeFallbacks) {
+          try {
+            activeModel = candidateModel;
+            const retry = await invokeWithFormatFallback(candidateModel);
+            recovered = parseOpenAiResult(retry.resp, retry.bodyData);
+            break;
+          } catch (fallbackErr) {
+            if (fallbackErr.name === 'AbortError') throw fallbackErr;
+            lastFallbackErr = fallbackErr;
+          }
+        }
+        if (recovered) {
+          extracted = recovered;
+        } else if (freeFallbacks.length === 0 && !initialNetErr && ![413, 429].includes(res?.status)) {
           const retryResp = await sendReq(activeModel, false);
           const retryData = await retryResp.json().catch(() => ({}));
           extracted = parseOpenAiResult(retryResp, retryData);
         } else {
-          throw firstErr;
+          throw lastFallbackErr;
         }
       } else {
         throw firstErr;
@@ -2419,11 +2554,11 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     const ids = rawList.filter((id) => id && !blocked.some((b) => id.toLowerCase().includes(b)));
     const rank = (id) => {
       const l = id.toLowerCase();
+      if (l.includes('deepseek-r1') || l.includes('thinking')) return 8;
       if (l.endsWith(':free') && (l.includes('llama-3.3-70b') || l.includes('mistral-small') || l.includes('gemma-3-27b') || l.includes('gpt-oss-120b') || l.includes('qwen'))) return 0;
-      if (l.endsWith(':free') && (l.includes('deepseek-r1') || l.includes('thinking'))) return 2;
       if (l === 'openrouter/free' || l.endsWith(':free')) return 1;
-      if (l.includes('nemotron-super-49b') || l.includes('@cf/meta/llama-3.3-70b')) return 1;
-      if (l.includes('gpt-oss-120b') || l.includes('nemotron')) return 2;
+      if (l.includes('meta/llama-3.3-70b-instruct') || l.includes('@cf/meta/llama-3.3-70b')) return 1;
+      if (l.includes('gpt-oss-120b') || l.includes('nemotron-3.5-super') || l.includes('nemotron')) return 2;
       if (l.includes('qwen')) return 3;
       if (l.includes('llama-4') || l.includes('llama-3.3')) return 4;
       if (l.includes('gpt-oss-20b')) return 5;
@@ -2601,16 +2736,23 @@ REQUIREMENTS:
 
       // Step 2 (Combined AI Synthesis with Efficiency Auto-Failover)
       const combinedPrompt = buildSynthesisPrompt(query, config, activeFraming, sweeps);
-      const compactPrompt = buildCompactSynthesisPrompt(query, config, sweeps);
+      const compactPrompt = buildCompactSynthesisPrompt(query, config, sweeps, activeFraming);
 
       const now = Date.now();
       const readyCandidates = failoverChain.filter((c) => (routeCooldowns.get(c.id) || 0) <= now);
       const candidates = readyCandidates.length > 0 ? readyCandidates : failoverChain;
 
       let synthRes = null;
-      let groundingFallbackNote = sweeps.skippedExternalGroundingForLocalSavings
-        ? `Token-Saver Mode: External Google Search Grounding & Tavily were skipped automatically because ${sweeps.localCorpusEntries.length} matching case(s) were grounded locally first from your IndexedDB Corpora Vault.`
+      const tavilyHitCount = sweeps.bailiiWebEntries?.length || 0;
+      const localCorpusCount = (sweeps.localCorpusEntries || []).length;
+      const localDedupBanner = localCorpusCount > 0
+        ? (sweeps.localDedupSkippedCount > 0
+            ? `Local Corpus Priority: Grounded ${localCorpusCount} matching case(s) locally first and skipped re-fetching/re-sending ${sweeps.localDedupSkippedCount} duplicate live hit(s) while searching all other relevant authorities.`
+            : `Local Corpus Priority: Included ${localCorpusCount} local corpus match(es) alongside live TNA, GOV.UK & Tavily searches, ranked by stare decisis authority.`)
         : '';
+      let groundingFallbackNote = [localDedupBanner, suppressGeminiSearchForTavily
+        ? `Tavily-First Grounding: Retrieved ${tavilyHitCount} live BAILII/UK web hit(s) via Tavily first and skipped redundant Google Search Grounding to preserve your Gemini search quota.`
+        : ''].filter(Boolean).join('\n\n');
       const failoverFailures = [];
 
       const formatGroundingSkipReason = (httpCode, rawMessage) => {
@@ -2624,11 +2766,13 @@ REQUIREMENTS:
         return `Web Search Grounding was unavailable (HTTP ${httpCode || '?'})`;
       };
 
-      const hasTavilyGrounding = Boolean(sweeps.bailiiWebEntries?.length || getTavilyKey());
+      const hasTavilyGrounding = Boolean(tavilyHitCount || getTavilyKey());
       const runGeminiCandidate = async (geminiKey) => {
         const usePro = config.deepAnalysisPro && !sessionProBlocked;
         const targetModel = usePro ? PRO_MODEL : FLASH_MODEL;
-        const groundingSettingOn = isGeminiGroundingEnabled() && !sweeps.skippedExternalGroundingForLocalSavings;
+        const groundingSettingOn = isGeminiGroundingEnabled() &&
+          !sweeps.skippedExternalGroundingForLocalSavings &&
+          tavilyHitCount === 0;
         const attemptSearch = groundingSettingOn && !sessionGroundingBlocked;
 
         const invokeFlashWithoutSearch = async (reasonMsg) => {
@@ -2843,7 +2987,7 @@ REQUIREMENTS:
 
   function buildSynthesisPrompt(query, config, localHints, sweeps) {
     const localLines = (sweeps.localCorpusEntries || []).length
-      ? `\nSTEP 0 RESULTS — LOCAL OFFLINE CASE-LAW & OPEN RESEARCH CORPORA (SEARCHED FIRST — PRIORITISE THESE TO SAVE TOKENS):\n${sweeps.localCorpusEntries.slice(0, 6).map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}, ${e.published}) — ${e.url}${e.summary ? `\n   Excerpt: ${e.summary}` : ''}`).join('\n')}\n`
+      ? `\nSTEP 0 RESULTS — LOCAL OFFLINE CASE-LAW & OPEN RESEARCH CORPORA (ALREADY UNCOVERED LOCALLY · DUPLICATES EXCLUDED BELOW — MERGE & RANK WITH ALL NEW AUTHORITIES):\n${sweeps.localCorpusEntries.slice(0, 6).map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}, ${e.published}) — ${e.url}${e.summary ? `\n   Excerpt: ${e.summary}` : ''}`).join('\n')}\n`
       : '';
     const tnaLines = sweeps.tnaEntries.length
       ? sweeps.tnaEntries.map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}, ${e.published}) — ${e.url}`).join('\n')
@@ -2882,7 +3026,7 @@ USER SCENARIO:
 ${query}
 
 LOCAL FEED HINTS:
-- Query Hints: ${(localHints.statutorySearchQueries || []).join(' | ')}
+${(localHints.legalDoctrinesAndIssues || []).length ? `- Doctrines & Issues: ${localHints.legalDoctrinesAndIssues.join('; ')}\n` : ''}${(localHints.causesOfActionAndProtections || []).length ? `- Causes / Defences: ${localHints.causesOfActionAndProtections.join('; ')}\n` : ''}${(localHints.limitationAlerts || []).length ? `- Limitation Alerts: ${localHints.limitationAlerts.join('; ')}\n` : ''}- Query Hints: ${(localHints.statutorySearchQueries || []).join(' | ')}
 - Statute Keywords: ${(localHints.statuteTitleKeywords || []).join(', ')}
 ${localLines}
 SWEEP 1 (TNA FIND CASE LAW 2001–PRESENT, SORTED NEWEST-FIRST — PRIORITISE THESE FIRST):
@@ -2898,17 +3042,18 @@ SOURCE TOGGLES: cases=${config.bailiiAndTna}, statutes=${config.legislationGovUk
 ${sweeps.pointInTimeDateUsed ? `STATUTE POINT-IN-TIME TARGET DATE: ${sweeps.pointInTimeDateUsed} (evaluate statutory provisions as in force on this date and cite this snapshot in inForceStatus where applicable).\n` : ''}${lensBlock ? `\n${lensBlock}\n` : ''}
 REQUIREMENTS:
 1. Populate \`framing\`: 3–6 chronologicalMaterialFacts, legalDoctrinesAndIssues, causesOfActionAndProtections, limitationAlerts, EXACTLY 2 statutorySearchQueries, EXACTLY 2 commonLawSearchQueries, and 2–3 statuteTitleKeywords.
-2. LOCAL CORPORA FIRST + TNA-FIRST AUTHORITY CASCADE & BAILII LINEAGE TRACING: Do NOT lead with 19th-century or pre-2001 authorities when newer TNA or local corpus rulings exist. If cases=true, retrieve 6 to 12 cases total (at least 2–4 distinct cases per triggered legal issue) following this order:
-   - STEP 0 (LOCAL OPEN CORPORA FIRST): Rely on matching judgments & excerpts from STEP 0 local corpora first to avoid redundant web lookups.
-   - STEP A (TNA, GOV.UK TRIBUNALS & JUDICIARY.UK): Open \`executiveSummary\` and \`analysisSections\` with the newest relevant binding or persuasive rulings from TNA (2015–present and 2001–present), GOV.UK Tribunals, or Judiciary.uk before falling back to pre-2001 cases.
-   - STEP B (BAILII BACKWARD-CITATION TRACING): Turn to BAILII (\`site:bailii.org\`) AFTER exhausting newer TNA rulings specifically to retrieve foundational or qualifying authorities CITED INSIDE those newest TNA judgments (including those listed above), plus pre-2001 landmarks only where modern TNA law leaves a gap.
-   - STEP C (COMPLETE ARGUMENT & COUNTER-ARGUMENT): Show how newer TNA decisions apply, extend, qualify, or distinguish BAILII-traced precedents for BOTH primary arguments and counter-arguments (e.g. pairing *Felthouse v Bindley* with *Brogden v Metropolitan Railway Co* (1877) and modern appellate conduct/estoppel authorities where relevant).
-3. Merge and deduplicate authorities, rank strictly Tier 1 -> Tier 5 and newest-first within each tier, score currency, keep each case field to 1–3 crisp sentences, and cite every retrieved case in OSCOLA 4th Edition footnotes and tableOfCases.`;
+2. MULTI-ISSUE COMPLETENESS: Break the scenario into ALL distinct transactions or separate clauses (e.g. 'Separately...') and address EVERY spotted doctrine/statute in \`executiveSummary\`, \`analysisSections\`, \`cases\`, and \`statutes\`, even when Step 0 Local Corpora hits only cover one issue.
+3. LOCAL CORPORA + ALL NEW LIVE AUTHORITIES (NO DROPPING RELEVANT CASES):
+   - STEP 0 (LOCAL OPEN CORPORA): Combine relevant matches already uncovered in STEP 0 WITH all new authorities discovered in Sweeps 1, 1B, and 3 (duplicates were already stripped to save tokens).
+   - STEP A (TNA, GOV.UK TRIBUNALS & JUDICIARY.UK): Do NOT ignore newer or higher binding/persuasive rulings from TNA (2015–present and 2001–present), GOV.UK Tribunals, or Judiciary.uk just because Step 0 matches exist.
+   - STEP B (BAILII BACKWARD-CITATION TRACING): Turn to BAILII (\`site:bailii.org\`) AFTER exhausting newer TNA rulings specifically to retrieve foundational or qualifying authorities CITED INSIDE those newest TNA judgments (including those listed above), plus pre-2001 landmarks where modern TNA law leaves a gap.
+   - STEP C (COMPLETE ARGUMENT & AUTHORITY RANKING): Show how newer TNA decisions apply, extend, qualify, or distinguish BAILII-traced precedents for BOTH primary arguments and counter-arguments (e.g. pairing *Felthouse v Bindley* with *Brogden v Metropolitan Railway Co* (1877) and modern appellate conduct/estoppel authorities where relevant).
+4. Merge and deduplicate ALL relevant authorities, rank strictly by stare decisis Tier 1 -> Tier 5 and newest-first within each tier, score currency, keep each case field to 1–3 crisp sentences, and cite every retrieved case in OSCOLA 4th Edition footnotes and tableOfCases.`;
   }
 
-  function buildCompactSynthesisPrompt(query, config, sweeps) {
+  function buildCompactSynthesisPrompt(query, config, sweeps, localHints = null) {
     const localLines = (sweeps.localCorpusEntries || []).length
-      ? `\nSTEP 0 LOCAL OPEN CORPORA (PRIORITISE FIRST):\n${sweeps.localCorpusEntries.slice(0, 5).map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}, ${e.published}) ${e.url}${e.summary ? ` — ${e.summary.slice(0, 180)}` : ''}`).join('\n')}`
+      ? `\nSTEP 0 LOCAL OPEN CORPORA (ALREADY UNCOVERED · DEDUPED FROM FEEDS BELOW — MERGE & RANK WITH NEW HITS):\n${sweeps.localCorpusEntries.slice(0, 6).map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}, ${e.published}) ${e.url}${e.summary ? ` — ${e.summary.slice(0, 180)}` : ''}`).join('\n')}`
       : '';
     const tnaLines = sweeps.tnaEntries.length
       ? sweeps.tnaEntries.slice(0, 6).map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}, ${e.published}) ${e.url}`).join('\n')
@@ -2939,17 +3084,23 @@ REQUIREMENTS:
     const bailiiLines = (sweeps.bailiiWebEntries || []).length
       ? `\nBAILII & UK LEGAL WEB GROUNDING (TAVILY):\n${sweeps.bailiiWebEntries.slice(0, 5).map((e, i) => `${i + 1}. ${e.title} (${e.courtOrType}) ${e.url}${e.summary ? ` — ${e.summary.slice(0, 200)}` : ''}`).join('\n')}`
       : '';
+    const hintParts = [];
+    if (localHints?.legalDoctrinesAndIssues?.length) hintParts.push(`- Doctrines/Issues: ${localHints.legalDoctrinesAndIssues.join('; ')}`);
+    if (localHints?.causesOfActionAndProtections?.length) hintParts.push(`- Causes/Defences: ${localHints.causesOfActionAndProtections.join('; ')}`);
+    if (localHints?.limitationAlerts?.length) hintParts.push(`- Limitation: ${localHints.limitationAlerts.join('; ')}`);
+    if (localHints?.statuteTitleKeywords?.length) hintParts.push(`- Statute Keywords: ${localHints.statuteTitleKeywords.join(', ')}`);
+    const hintsBlock = hintParts.length ? `\nPRE-SPOTTED DOCTRINES & STATUTES TO ADDRESS:\n${hintParts.join('\n')}` : '';
     const compactLens = buildSpecialistLensBlock(config, 2000);
     return `Produce a complete English & Welsh Legal Research Pack JSON (including \`framing\`) for this scenario.
 
 SCENARIO: ${query}
 MODE: ${config.researchMode} | SCOPE: ${config.jurisdictionScope}
-TOGGLES: cases=${config.bailiiAndTna}, statutes=${config.legislationGovUk}, commentary=${config.openAccessCommentary}, ukOfficial=${config.ukOfficialDatabases !== false}${sweeps.pointInTimeDateUsed ? ` | POINT_IN_TIME=${sweeps.pointInTimeDateUsed}` : ''}${compactLens ? `\n${compactLens}` : ''}${localLines}
+TOGGLES: cases=${config.bailiiAndTna}, statutes=${config.legislationGovUk}, commentary=${config.openAccessCommentary}, ukOfficial=${config.ukOfficialDatabases !== false}${sweeps.pointInTimeDateUsed ? ` | POINT_IN_TIME=${sweeps.pointInTimeDateUsed}` : ''}${hintsBlock}${compactLens ? `\n${compactLens}` : ''}${localLines}
 TNA CASES (NEWEST FIRST — PRIORITISE FIRST):
 ${tnaLines}${citedLines}${extraLines}${ukOfficialLines}
 LEGISLATION.GOV.UK${pitLabel}:
 ${legLines}${bailiiLines}
-RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation alerts, 2 statutory queries, 2 common-law queries, 2-3 keywords). If cases=true, prioritise STEP 0 local corpora & newest TNA 2001–present persuasive/binding authorities first; only fall back to BAILII after exhausting TNA or to retrieve earlier precedents cited inside those newer TNA rulings (5-8 authorities total, ranked Tier 1->5 and newest-first within each tier, 1-2 crisp sentences each). Include all cases in oscolaFootnotes ('.') and tableOfCases (no '.').`;
+RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation alerts, 2 statutory queries, 2 common-law queries, 2-3 keywords). MULTI-ISSUE COMPLETENESS: Address EVERY distinct factual limb/transaction (including separate 'Separately...' events) and every pre-spotted doctrine/statute above with dedicated \`analysisSections\`, \`cases\`, and \`statutes\`—even when Step 0 Local Corpora only hit one issue. If cases=true, combine ALL relevant authorities across Step 0 local corpora and newly retrieved TNA/GOV.UK/Judiciary/BAILII hits (6-12 authorities total when multiple issues/sources match), ranked strictly by authority Tier 1->5 and newest-first within each tier, 1-2 crisp sentences each. Include all cases in oscolaFootnotes ('.') and tableOfCases (no '.').`;
   }
 
   function setPipelineStage(title, detail) {
@@ -3715,7 +3866,7 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
     };
     el('presetNvidiaBtn').onclick = () => {
       el('openAiBaseUrlInput').value = 'https://integrate.api.nvidia.com/v1';
-      el('openAiModelInput').value = 'nvidia/llama-3.3-nemotron-super-49b-v1.5';
+      el('openAiModelInput').value = 'meta/llama-3.3-70b-instruct';
       el('liveOpenAiModelsRow').innerHTML = '';
       updateFailoverPreview();
     };
@@ -4157,6 +4308,12 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
       const stats = await getLocalCorpusStats();
       if (el('corpusCountBadge')) el('corpusCountBadge').textContent = String(stats.totalCount);
       if (el('corpusModalTotal')) el('corpusModalTotal').textContent = String(stats.totalCount);
+      if (el('welcomeTileVaultBadge')) {
+        el('welcomeTileVaultBadge').textContent = stats.totalCount > 0 ? `${stats.totalCount} saved` : 'Open Vault';
+      }
+      if (el('welcomeTileVaultBtn')) {
+        el('welcomeTileVaultBtn').classList.toggle('selected', stats.totalCount > 0 && isPrioritiseLocalCorpusEnabled());
+      }
       const listEl = el('corpusBucketsList');
       if (!listEl) return;
       listEl.innerHTML = '';
@@ -4204,6 +4361,105 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
     };
     if (el('openCorpusBtn')) el('openCorpusBtn').onclick = openCorpusModal;
     if (el('openCorpusFromErrorBtn')) el('openCorpusFromErrorBtn').onclick = openCorpusModal;
+    if (el('welcomeTileVaultBtn')) el('welcomeTileVaultBtn').onclick = openCorpusModal;
+    if (el('welcomeTilePitBtn')) {
+      el('welcomeTilePitBtn').onclick = () => {
+        if (el('sidebarControls')) el('sidebarControls').classList.add('open');
+        const pitInput = el('pointInTimeDateInput');
+        if (pitInput) {
+          pitInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          pitInput.focus();
+        }
+      };
+    }
+    if (el('welcomeTileUkOfficialBtn')) {
+      el('welcomeTileUkOfficialBtn').onclick = () => {
+        const toggle = el('toggleUkOfficial');
+        if (toggle) {
+          toggle.checked = !toggle.checked;
+          saveWorkspacePrefs();
+          showToast(toggle.checked
+            ? 'HMRC, Hansard & Gazette official sweeps enabled.'
+            : 'HMRC, Hansard & Gazette official sweeps paused.');
+        }
+      };
+    }
+    if (el('welcomeTileCitatorBtn')) {
+      el('welcomeTileCitatorBtn').onclick = () => {
+        const box = el('quickCitatorBox');
+        if (!box) return;
+        box.classList.remove('hidden');
+        el('quickCitatorInput')?.focus();
+      };
+    }
+    if (el('closeQuickCitatorBtn')) {
+      el('closeQuickCitatorBtn').onclick = () => el('quickCitatorBox')?.classList.add('hidden');
+    }
+    const runQuickCitatorUi = async () => {
+      const q = (el('quickCitatorInput')?.value || '').trim();
+      const out = el('quickCitatorOutput');
+      if (!out) return;
+      if (!q) {
+        out.innerHTML = '<p class="muted-small">Enter a case name or neutral citation (e.g. [2015] UKSC 11).</p>';
+        return;
+      }
+      out.innerHTML = '<p class="muted-small">Checking Local Vault &amp; TNA Reverse Citations (0 AI tokens)…</p>';
+      try {
+        const res = await verifyCaseCitationTreatment({ caseName: q, oscolaCitation: q });
+        out.innerHTML = '';
+        const badge = document.createElement('span');
+        badge.className = 'tag';
+        badge.textContent = res.statusLabel;
+        const summary = document.createElement('p');
+        summary.className = 'muted-small';
+        summary.style.marginTop = '6px';
+        summary.textContent = res.summary;
+        out.append(badge, summary);
+        (res.citingCases || []).slice(0, 4).forEach((hit) => {
+          const item = document.createElement('div');
+          item.className = 'recent-item';
+          item.style.flexDirection = 'column';
+          item.style.alignItems = 'flex-start';
+          item.style.marginTop = '6px';
+          const t = document.createElement('div');
+          t.className = 'recent-title';
+          t.textContent = `${hit.treatmentTag ? `[${hit.treatmentTag}] ` : ''}${hit.title}`;
+          item.appendChild(t);
+          if (hit.contextSnippet) {
+            const s = document.createElement('div');
+            s.className = 'muted-small';
+            s.textContent = hit.contextSnippet;
+            item.appendChild(s);
+          }
+          if (isSafeHttpUrl(hit.url)) {
+            const a = document.createElement('a');
+            a.href = hit.url;
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+            a.className = 'chip-btn';
+            a.style.marginTop = '4px';
+            a.textContent = 'Open TNA Judgment ↗';
+            item.appendChild(a);
+          }
+          out.appendChild(item);
+        });
+      } catch (err) {
+        out.innerHTML = '';
+        const p = document.createElement('p');
+        p.className = 'muted-small';
+        p.textContent = err?.message || 'Unable to query reverse citations right now.';
+        out.appendChild(p);
+      }
+    };
+    if (el('runQuickCitatorBtn')) el('runQuickCitatorBtn').onclick = runQuickCitatorUi;
+    if (el('quickCitatorInput')) {
+      el('quickCitatorInput').onkeydown = (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          runQuickCitatorUi();
+        }
+      };
+    }
     if (el('closeCorpusBtn')) el('closeCorpusBtn').onclick = () => el('corpusModalBackdrop').classList.add('hidden');
     if (el('doneCorpusBtn')) el('doneCorpusBtn').onclick = () => el('corpusModalBackdrop').classList.add('hidden');
 

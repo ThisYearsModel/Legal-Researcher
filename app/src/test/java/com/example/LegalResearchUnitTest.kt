@@ -1,11 +1,16 @@
 package com.example
 
 import com.example.ai.LegalResearchRepository
+import com.example.ai.LegalSystemInstructions
 import com.example.ai.OpenAiCompatibleRestClient
+import com.example.data.FederatedAtomSearchClient
 import com.example.model.AiEngineProvider
 import com.example.model.AuthorityCurrencyStatus
 import com.example.model.ByokSettings
 import com.example.model.CaseAuthority
+import com.example.model.FederatedFeedEntry
+import com.example.model.IssueFraming
+import com.example.model.WorkspaceConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -89,9 +94,12 @@ class LegalResearchUnitTest {
     }
 
     @Test
-    fun `openAiClient extracts JSON object from fenced markdown responses`() {
+    fun `openAiClient extracts JSON object from fenced markdown and think blocks`() {
         val client = OpenAiCompatibleRestClient()
         val raw = """
+            <think>
+            Weighing Felthouse v Bindley and unsolicited goods regulations. {ignore: "brace inside think"}
+            </think>
             Here is your legal research pack:
             ```json
             {"executiveSummary":"Silence is not acceptance."}
@@ -138,11 +146,123 @@ class LegalResearchUnitTest {
         val ranked = client.filterAndRankChatModels(
             listOf(
                 "meta/llama-3.1-8b-instruct",
-                "nvidia/llama-3.3-nemotron-super-49b-v1.5",
+                "deepseek/deepseek-r1:free",
+                "qwen/qwen3-235b-thinking",
+                "meta/llama-3.3-70b-instruct",
                 "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
             )
         )
-        assertTrue(ranked.first() == "nvidia/llama-3.3-nemotron-super-49b-v1.5" || ranked.first() == "@cf/meta/llama-3.3-70b-instruct-fp8-fast")
+        assertTrue(ranked.first() == "meta/llama-3.3-70b-instruct" || ranked.first() == "@cf/meta/llama-3.3-70b-instruct-fp8-fast")
+        assertTrue(ranked.indexOf("deepseek/deepseek-r1:free") > ranked.indexOf("meta/llama-3.1-8b-instruct"))
+        assertTrue(ranked.indexOf("qwen/qwen3-235b-thinking") > ranked.indexOf("meta/llama-3.1-8b-instruct"))
+    }
+
+    @Test
+    fun `buildCompactSingleCallPrompt injects localHints and multi-issue completeness directive`() {
+        val hints = IssueFraming(
+            chronologicalMaterialFacts = emptyList(),
+            legalDoctrinesAndIssues = listOf("Contract formation, acceptance by silence & inertia selling"),
+            causesOfActionAndProtections = listOf("Consumer Contracts Regulations 2013 reg 27A"),
+            limitationAlerts = emptyList(),
+            statutorySearchQueries = listOf("Consumer Contracts Regulations 2013 inertia selling"),
+            commonLawSearchQueries = listOf("Felthouse v Bindley Brogden"),
+            statuteTitleKeywords = listOf("Consumer Contracts", "Consumer Rights")
+        )
+        val prompt = LegalSystemInstructions.buildCompactSingleCallPrompt(
+            query = "Email offer saying silence counts as acceptance. Separately, publisher posted an unsolicited £80 textbook.",
+            config = WorkspaceConfig(),
+            tnaFeedEntries = emptyList(),
+            legislationFeedEntries = emptyList(),
+            localHints = hints
+        )
+        assertTrue(prompt.contains("PRE-SPOTTED DOCTRINES & STATUTES TO ADDRESS:"))
+        assertTrue(prompt.contains("Contract formation, acceptance by silence & inertia selling"))
+        assertTrue(prompt.contains("Consumer Contracts Regulations 2013 reg 27A"))
+        assertTrue(prompt.contains("MULTI-ISSUE COMPLETENESS:"))
+    }
+
+    @Test
+    fun `shouldEnableGeminiSearchGrounding yields to Local Corpus and Tavily hits first`() {
+        val repo = LegalResearchRepository()
+        assertTrue(
+            repo.shouldEnableGeminiSearchGrounding(
+                settingEnabled = true,
+                skippedForLocalSavings = false,
+                tavilyHitsCount = 0
+            )
+        )
+        assertFalse(
+            repo.shouldEnableGeminiSearchGrounding(
+                settingEnabled = true,
+                skippedForLocalSavings = false,
+                tavilyHitsCount = 3
+            )
+        )
+        assertFalse(
+            repo.shouldEnableGeminiSearchGrounding(
+                settingEnabled = true,
+                skippedForLocalSavings = true,
+                tavilyHitsCount = 0
+            )
+        )
+    }
+
+    @Test
+    fun `deduplicateAgainstLocalCorpus drops duplicate live cases and retains all uncovered authorities`() {
+        val client = FederatedAtomSearchClient()
+        val localHits = listOf(
+            FederatedFeedEntry(
+                sweepSource = "Local Open Corpus (UK Courts)",
+                title = "Smith v Jones Ltd [2024] EWCA Civ 12",
+                url = "",
+                courtOrLegislationType = "Court of Appeal",
+                publishedOrUpdated = "2024-02-01",
+                summary = "Local excerpt on contract offer."
+            ),
+            FederatedFeedEntry(
+                sweepSource = "Auto-Cached TNA Rulings",
+                title = "Alpha Co v Beta Ltd",
+                url = "https://caselaw.nationalarchives.gov.uk/ewhc/comm/2023/99",
+                courtOrLegislationType = "High Court",
+                publishedOrUpdated = "2023-06-15",
+                summary = "Cached commercial dispute."
+            )
+        )
+        val liveHits = listOf(
+            FederatedFeedEntry(
+                sweepSource = "TNA Find Case Law (2001–Present)",
+                title = "Smith v Jones Ltd [2024] EWCA Civ 12",
+                url = "https://caselaw.nationalarchives.gov.uk/ewca/civ/2024/12",
+                courtOrLegislationType = "Court of Appeal",
+                publishedOrUpdated = "2024-02-01",
+                summary = "Live duplicate."
+            ),
+            FederatedFeedEntry(
+                sweepSource = "BAILII (Tavily Free Grounding)",
+                title = "Alpha Co v Beta Ltd [2023] EWHC 99 (Comm)",
+                url = "https://www.bailii.org/ew/cases/EWHC/Comm/2023/99.html",
+                courtOrLegislationType = "BAILII Judgment",
+                publishedOrUpdated = "",
+                summary = "Title duplicate."
+            ),
+            FederatedFeedEntry(
+                sweepSource = "TNA Find Case Law (2001–Present)",
+                title = "Supreme Authority Co v Crown [2025] UKSC 4",
+                url = "https://caselaw.nationalarchives.gov.uk/uksc/2025/4",
+                courtOrLegislationType = "UK Supreme Court",
+                publishedOrUpdated = "2025-02-10",
+                summary = "New Tier 1 authority."
+            )
+        )
+
+        val result = client.deduplicateAgainstLocalCorpus(localHits, liveHits)
+        assertEquals(2, result.skippedDuplicateCount)
+        assertEquals(1, result.uncoveredLiveEntries.size)
+        assertEquals("Supreme Authority Co v Crown [2025] UKSC 4", result.uncoveredLiveEntries[0].title)
+        assertEquals(
+            "https://caselaw.nationalarchives.gov.uk/ewca/civ/2024/12",
+            result.enrichedLocalEntries[0].url
+        )
     }
 
     @Test

@@ -36,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Balance
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Extension
@@ -104,6 +105,7 @@ import com.example.model.ResearchUiState
 import com.example.model.WorkspaceConfig
 import com.example.ui.components.ApplicableLegislationTab
 import com.example.ui.components.ByokSettingsDialog
+import com.example.ui.components.CaseCitatorPanel
 import com.example.ui.components.CommentaryTab
 import com.example.ui.components.DisclaimerBanner
 import com.example.ui.components.HierarchicalAuthoritiesTab
@@ -142,6 +144,7 @@ fun LegalWorkstationScreen(
     val corpusBusy by viewModel.corpusBusy.collectAsStateWithLifecycle()
     val corpusStatusMessage by viewModel.corpusStatusMessage.collectAsStateWithLifecycle()
     val citatorStates by viewModel.citatorStates.collectAsStateWithLifecycle()
+    val quickCitatorState by viewModel.quickCitatorState.collectAsStateWithLifecycle()
     val pointInTimeStates by viewModel.pointInTimeStates.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
@@ -155,6 +158,7 @@ fun LegalWorkstationScreen(
     var showLocalCorpusModal by rememberSaveable { mutableStateOf(false) }
     var showRecentSearchesSheet by rememberSaveable { mutableStateOf(false) }
     var showPointInTimeDialog by rememberSaveable { mutableStateOf(false) }
+    var showQuickCitatorDialog by rememberSaveable { mutableStateOf(false) }
     var pendingMarkdownExport by remember { mutableStateOf<String?>(null) }
 
     val loadDocumentLauncher = rememberLauncherForActivityResult(
@@ -276,6 +280,18 @@ fun LegalWorkstationScreen(
                 showPointInTimeDialog = false
             },
             onDismiss = { showPointInTimeDialog = false }
+        )
+    }
+
+    if (showQuickCitatorDialog) {
+        QuickCitatorLookupDialog(
+            state = quickCitatorState,
+            onLookup = viewModel::verifyQuickCitation,
+            onOpenUrl = { url -> openVerifiedUrl(context, url) },
+            onDismiss = {
+                showQuickCitatorDialog = false
+                viewModel.clearQuickCitator()
+            }
         )
     }
 
@@ -458,7 +474,33 @@ fun LegalWorkstationScreen(
 
                             when (val state = uiState) {
                                 is ResearchUiState.Idle -> {
-                                    WelcomeWorkstationCard()
+                                    WelcomeWorkstationCard(
+                                        config = config,
+                                        localCorpusCount = localCorpusStats.totalCount,
+                                        prioritiseLocalCorpus = byokSettings.prioritiseLocalCorpus,
+                                        onOpenLocalCorpus = { showLocalCorpusModal = true },
+                                        onToggleBailiiAndTna = {
+                                            val next = !config.sourceToggles.bailiiAndTna
+                                            viewModel.setBailiiAndTna(next)
+                                            coroutineScope.launch {
+                                                snackbarHostState.showSnackbar(
+                                                    if (next) "TNA, Tribunals & BAILII case-law sweep enabled."
+                                                    else "TNA, Tribunals & BAILII case-law sweep paused."
+                                                )
+                                            }
+                                        },
+                                        onToggleUkOfficialDatabases = {
+                                            val next = !config.sourceToggles.ukOfficialDatabases
+                                            viewModel.setUkOfficialDatabases(next)
+                                            coroutineScope.launch {
+                                                snackbarHostState.showSnackbar(
+                                                    if (next) "HMRC, Hansard & Gazette official sweeps enabled."
+                                                    else "HMRC, Hansard & Gazette official sweeps paused."
+                                                )
+                                            }
+                                        },
+                                        onOpenQuickCitator = { showQuickCitatorDialog = true }
+                                    )
                                 }
 
                                 is ResearchUiState.Running -> {
@@ -779,6 +821,100 @@ private fun PointInTimeDateDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun QuickCitatorLookupDialog(
+    state: CitatorUiState?,
+    onLookup: (String) -> Unit,
+    onOpenUrl: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var draft by rememberSaveable { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Good-Law Citator (0 Tokens)") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Check subsequent applied, distinguished, or adverse rulings across your Local Vault and TNA Find Case Law (2001–Present) using zero AI tokens.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    label = { Text("Case Name or Neutral Citation") },
+                    placeholder = { Text("e.g. [2015] UKSC 11 or Donoghue v Stevenson") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("quick_citator_input")
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    AssistChip(
+                        onClick = {
+                            draft = "[2015] UKSC 11"
+                            onLookup("[2015] UKSC 11")
+                        },
+                        label = { Text("[2015] UKSC 11") }
+                    )
+                    AssistChip(
+                        onClick = {
+                            draft = "[2016] UKSC 33"
+                            onLookup("[2016] UKSC 33")
+                        },
+                        label = { Text("[2016] UKSC 33") }
+                    )
+                    AssistChip(
+                        onClick = {
+                            draft = "Donoghue v Stevenson"
+                            onLookup("Donoghue v Stevenson")
+                        },
+                        label = { Text("Donoghue v Stevenson") }
+                    )
+                }
+                Button(
+                    onClick = { onLookup(draft) },
+                    enabled = draft.isNotBlank() && state !is CitatorUiState.Loading,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("quick_citator_run_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Verified,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Check Good Law")
+                }
+                if (state != null) {
+                    CaseCitatorPanel(
+                        state = state,
+                        onOpenUrl = onOpenUrl
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        }
+    )
+}
+
 @Composable
 private fun QueryInputCard(
     queryText: String,
@@ -923,7 +1059,15 @@ private fun QueryInputCard(
 }
 
 @Composable
-private fun WelcomeWorkstationCard() {
+private fun WelcomeWorkstationCard(
+    config: WorkspaceConfig,
+    localCorpusCount: Int,
+    prioritiseLocalCorpus: Boolean,
+    onOpenLocalCorpus: () -> Unit,
+    onToggleBailiiAndTna: () -> Unit,
+    onToggleUkOfficialDatabases: () -> Unit,
+    onOpenQuickCitator: () -> Unit
+) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surface,
@@ -935,12 +1079,19 @@ private fun WelcomeWorkstationCard() {
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = "Zero-Token & Live UK Legal Workstation",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.Bold
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Zero-Token & Live UK Legal Workstation",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Tap any tile to toggle live UK sources, search your offline vault, or run a 0-token Good-Law Citator check.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -949,13 +1100,27 @@ private fun WelcomeWorkstationCard() {
                     icon = Icons.Default.LibraryBooks,
                     title = "Local Vault First",
                     detail = "Searches offline Open Corpora & SQLite FTS4 first (0 tokens).",
-                    modifier = Modifier.weight(1f)
+                    statusBadge = when {
+                        localCorpusCount > 0 && prioritiseLocalCorpus -> "$localCorpusCount · Priority"
+                        localCorpusCount > 0 -> "$localCorpusCount saved"
+                        else -> "Open Vault"
+                    },
+                    selected = localCorpusCount > 0 && prioritiseLocalCorpus,
+                    onClick = onOpenLocalCorpus,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("workstation_tile_local_vault")
                 )
                 CapabilityTile(
                     icon = Icons.Default.Balance,
                     title = "TNA · Tribunals · BAILII",
                     detail = "2001–present TNA, GOV.UK Tribunals, Judiciary & BAILII lineage.",
-                    modifier = Modifier.weight(1f)
+                    statusBadge = if (config.sourceToggles.bailiiAndTna) "Selected" else "Off",
+                    selected = config.sourceToggles.bailiiAndTna,
+                    onClick = onToggleBailiiAndTna,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("workstation_tile_tna_bailii")
                 )
             }
             Row(
@@ -966,13 +1131,23 @@ private fun WelcomeWorkstationCard() {
                     icon = Icons.Default.AccountBalance,
                     title = "HMRC · Hansard · Gazette",
                     detail = "HMRC manuals, full modern Hansard (debates & written statements) & Point-in-Time Acts.",
-                    modifier = Modifier.weight(1f)
+                    statusBadge = if (config.sourceToggles.ukOfficialDatabases) "Selected" else "Off",
+                    selected = config.sourceToggles.ukOfficialDatabases,
+                    onClick = onToggleUkOfficialDatabases,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("workstation_tile_uk_official")
                 )
                 CapabilityTile(
                     icon = Icons.Default.Verified,
                     title = "Good-Law Citator",
-                    detail = "1-tap local & live TNA reverse-citation checks on every case card.",
-                    modifier = Modifier.weight(1f)
+                    detail = "1-tap local & live TNA reverse-citation checks on any authority.",
+                    statusBadge = "Lookup ↗",
+                    selected = false,
+                    onClick = onOpenQuickCitator,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("workstation_tile_good_law_citator")
                 )
             }
         }
@@ -984,34 +1159,86 @@ private fun CapabilityTile(
     icon: ImageVector,
     title: String,
     detail: String,
+    statusBadge: String,
+    selected: Boolean,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Surface(
-        modifier = modifier,
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 48.dp),
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+        },
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = if (selected) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            }
+        ),
         shape = MaterialTheme.shapes.medium
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(18.dp)
                 )
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Bold
-                )
+                Surface(
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    },
+                    shape = MaterialTheme.shapes.extraSmall,
+                    border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        if (selected) {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(11.dp)
+                            )
+                        }
+                        Text(
+                            text = statusBadge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Bold
+            )
             Text(
                 text = detail,
                 style = MaterialTheme.typography.bodySmall,
@@ -1031,7 +1258,11 @@ private fun ErrorBannerCard(
     onManageSpendCap: () -> Unit
 ) {
     val lower = message.lowercase()
-    val isQuotaOrCap = "spending cap" in lower || "quota" in lower || "limits or failed" in lower || "no ai api key" in lower
+    val isOfflineOrDns = "unable to resolve host" in lower || "no address associated" in lower ||
+        "appears offline" in lower || "offline or dns" in lower || "network is unreachable" in lower
+    val isQuotaOrCap = !isOfflineOrDns && (
+        "spending cap" in lower || "quota" in lower || "limits or failed" in lower || "no ai api key" in lower
+        )
     val showsSpendLink = "spending cap" in lower || "ai.studio/spend" in lower
 
     Surface(
@@ -1045,10 +1276,10 @@ private fun ErrorBannerCard(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = if (isQuotaOrCap) {
-                    "AI Synthesis Paused (Quota / Cap Reached)"
-                } else {
-                    "Research Error"
+                text = when {
+                    isOfflineOrDns -> "AI Providers Unreachable (Offline / DNS Error)"
+                    isQuotaOrCap -> "AI Synthesis Paused (Quota / Cap Reached)"
+                    else -> "Research Error"
                 },
                 style = MaterialTheme.typography.titleMedium,
                 color = CautionCitatorFg

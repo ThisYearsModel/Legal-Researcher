@@ -143,7 +143,7 @@ fun LocalCorpusDialog(
                                 color = StrongAuthorityFg
                             )
                             Text(
-                                text = "Searches your local FTS4 corpus BEFORE live web APIs and skips Tavily/Google Search Grounding when 3+ local hits match, cutting API tokens & quota.",
+                                text = "Searches your local FTS4 corpus first and skips re-fetching/re-sending already uncovered cases when continuing live searches across TNA, GOV.UK, and Tavily—saving tokens while ranking all authorities together.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = StrongAuthorityFg
                             )

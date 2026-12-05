@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.util.Log
 import com.example.ai.optCleanString
+import com.example.ai.ResilientDns
 import com.example.model.CorpusImportResult
 import com.example.model.FederatedFeedEntry
 import com.example.model.LocalCaseLawRecord
@@ -114,6 +115,7 @@ class LocalCaseLawRepository private constructor(private val appContext: Context
 
     private val helper = LocalCaseLawSqliteHelper(appContext)
     private val httpClient = OkHttpClient.Builder()
+        .dns(ResilientDns)
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
         .callTimeout(180, TimeUnit.SECONDS)

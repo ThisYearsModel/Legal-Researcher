@@ -754,6 +754,45 @@ details.legal-detail p {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, transform 0.12s ease;
+}
+
+.welcome-tile:hover {
+  border-color: var(--navy);
+  background: #FAF7F0;
+}
+
+.welcome-tile.selected {
+  border-color: var(--navy);
+  background: #EEF2F8;
+}
+
+.welcome-tile-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.welcome-tile-badge {
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-rule);
+  background: var(--surface-white);
+  color: var(--slate);
+  white-space: nowrap;
+}
+
+.welcome-tile.selected .welcome-tile-badge {
+  background: var(--navy);
+  border-color: var(--navy);
+  color: #FFFFFF;
 }
 
 .welcome-tile-icon {
