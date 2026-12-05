@@ -451,14 +451,14 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `buildSweep3AndSynthesisPrompt enforces TNA-first cascade and BAILII cited lineage section`() {
-        val prompt = LegalSystemInstructions.buildSweep3AndSynthesisPrompt(
+    fun `buildSingleCallResearchPrompt enforces TNA-first cascade and omits empty framing fields`() {
+        val prompt = LegalSystemInstructions.buildSingleCallResearchPrompt(
             query = "Acceptance by conduct vs silence",
             config = WorkspaceConfig(),
-            framing = IssueFraming(
-                chronologicalMaterialFacts = listOf("Offer sent"),
-                legalDoctrinesAndIssues = listOf("Acceptance by silence"),
-                causesOfActionAndProtections = listOf("Contract formation"),
+            localHints = IssueFraming(
+                chronologicalMaterialFacts = emptyList(),
+                legalDoctrinesAndIssues = emptyList(),
+                causesOfActionAndProtections = emptyList(),
                 limitationAlerts = emptyList(),
                 statutorySearchQueries = listOf("Consumer Rights Act 2015"),
                 commonLawSearchQueries = listOf("acceptance by conduct")
@@ -480,6 +480,8 @@ class ExampleRobolectricTest {
         assertTrue(prompt.contains("CASES CITED INSIDE NEWEST TNA AUTHORITIES (TRACE ON BAILII AFTER EXHAUSTING TNA):"))
         assertTrue(prompt.contains("Brogden v Metropolitan Railway Co (1877) 2 App Cas 666"))
         assertTrue(prompt.contains("EXHAUST TNA -> BAILII BACKWARD-CITATION TRACING"))
+        assertFalse(prompt.contains("Material Facts:"))
+        assertFalse(prompt.contains("Limitation Alerts:"))
     }
 
     @Test
@@ -558,11 +560,11 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `buildSweep3AndSynthesisPrompt includes Tavily BAILII grounding entries when provided`() {
-        val prompt = LegalSystemInstructions.buildSweep3AndSynthesisPrompt(
+    fun `buildSingleCallResearchPrompt includes Tavily BAILII grounding entries when provided`() {
+        val prompt = LegalSystemInstructions.buildSingleCallResearchPrompt(
             query = "Acceptance by silence",
             config = WorkspaceConfig(),
-            framing = IssueFraming(
+            localHints = IssueFraming(
                 chronologicalMaterialFacts = listOf("Offer sent"),
                 legalDoctrinesAndIssues = listOf("Acceptance by silence"),
                 causesOfActionAndProtections = listOf("Contract"),
@@ -720,10 +722,10 @@ class ExampleRobolectricTest {
             publishedOrUpdated = "2020-02-04",
             summary = "Restrictive covenant construction."
         )
-        val fullPrompt = LegalSystemInstructions.buildSweep3AndSynthesisPrompt(
+        val fullPrompt = LegalSystemInstructions.buildSingleCallResearchPrompt(
             query = "Restrictive covenant enforceability",
             config = WorkspaceConfig(),
-            framing = IssueFraming(emptyList(), listOf("Restraint of trade"), emptyList(), emptyList(), emptyList(), emptyList()),
+            localHints = IssueFraming(emptyList(), listOf("Restraint of trade"), emptyList(), emptyList(), emptyList(), emptyList()),
             tnaFeedEntries = emptyList(),
             legislationFeedEntries = emptyList(),
             localCorpusEntries = listOf(localHit)
@@ -785,6 +787,7 @@ class ExampleRobolectricTest {
             )
         )
 
+        assertEquals(4, bundle.allEntries().size)
         val collected = repo.collectZeroTokenFeedEntries(bundle)
         assertEquals(3, collected.size)
         assertEquals("Local Open Corpus", collected[0].sweepSource)
@@ -825,9 +828,33 @@ class ExampleRobolectricTest {
         """.trimIndent()
         val hansard = client.parseHansardJson(hansardJson)
         assertEquals(1, hansard.size)
-        assertTrue(hansard[0].sweepSource.contains("Hansard"))
+        assertEquals("UK Parliament Hansard (Spoken Debates)", hansard[0].sweepSource)
         assertTrue(hansard[0].title.contains("Consumer Rights Bill"))
         assertEquals("https://hansard.parliament.uk/Lords/2015-01-12/debates/abc-123", hansard[0].url)
+
+        val statementsJson = """
+            {
+              "results": [
+                {
+                  "value": {
+                    "id": 1581457,
+                    "uin": "HLWS518",
+                    "title": "Renters' Rights Implementation",
+                    "dateMade": "2025-03-10T00:00:00",
+                    "house": "Lords",
+                    "answeringMember": {"name": "Baroness Taylor"},
+                    "statementText": "<p>Commencement timetable for Awaab's Law duties.</p>"
+                  }
+                }
+              ],
+              "totalResults": 1
+            }
+        """.trimIndent()
+        val statements = client.parseWrittenStatementsJson(statementsJson)
+        assertEquals(1, statements.size)
+        assertEquals("UK Parliament Written Statements", statements[0].sweepSource)
+        assertTrue(statements[0].title.contains("HLWS518"))
+        assertEquals("https://questions-statements.parliament.uk/written-statements/detail/2025-03-10/HLWS518", statements[0].url)
 
         val gazetteXml = """
             <?xml version="1.0" encoding="utf-8"?>
@@ -956,6 +983,66 @@ class ExampleRobolectricTest {
         val restored = ResearchResultSerializer.fromJson(ResearchResultSerializer.toJson(original), cachedAtMillis = 42L)
         assertEquals("2020-01-31", restored.config.pointInTimeDate)
         assertTrue(restored.config.sourceToggles.ukOfficialDatabases)
+    }
+
+    @Test
+    fun `extractLocalSearchHints maps real-life plain English scenarios to E&W doctrines and statutes`() {
+        val client = FederatedAtomSearchClient()
+
+        val housingHints = client.extractLocalSearchHints(
+            "My landlord kept my deposit without protecting it and changed the locks while I was at work."
+        )
+        assertTrue(housingHints.legalDoctrinesAndIssues.any { it.contains("tenancy", ignoreCase = true) })
+        assertTrue(housingHints.statuteTitleKeywords.contains("Housing"))
+        assertTrue(housingHints.statuteTitleKeywords.contains("Protection from Eviction"))
+        assertTrue(housingHints.statutorySearchQueries.any { it.contains("Housing Act 2004", ignoreCase = true) })
+        assertTrue(housingHints.commonLawSearchQueries.any { it.contains("Street v Mountford", ignoreCase = true) })
+
+        val employmentHints = client.extractLocalSearchHints(
+            "I was sacked two weeks after reporting a serious health and safety breach to my manager."
+        )
+        assertTrue(employmentHints.legalDoctrinesAndIssues.any { it.contains("dismissal", ignoreCase = true) })
+        assertTrue(employmentHints.statuteTitleKeywords.contains("Employment Rights"))
+        assertTrue(employmentHints.limitationAlerts.any { it.contains("3 months", ignoreCase = true) })
+    }
+
+    @Test
+    fun `buildIssueSpotterPrompt and cache serialization support twoStepIssueSpotter`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = com.example.data.LegalResearchDatabase.getInstance(context)
+        val cacheRepo = com.example.data.ResearchCacheRepository(db.researchCacheDao())
+
+        val cfgOneStep = WorkspaceConfig(twoStepIssueSpotter = false)
+        val cfgTwoStep = WorkspaceConfig(twoStepIssueSpotter = true)
+        assertFalse(cacheRepo.buildCacheKey("landlord deposit", cfgOneStep) == cacheRepo.buildCacheKey("landlord deposit", cfgTwoStep))
+
+        val prompt = LegalSystemInstructions.buildIssueSpotterPrompt(
+            query = "My landlord changed the locks after I reported damp.",
+            config = cfgTwoStep
+        )
+        assertTrue(prompt.contains("statutorySearchQueries"))
+        assertTrue(prompt.contains("commonLawSearchQueries"))
+
+        val original = LegalResearchResult(
+            query = "Locks changed",
+            config = cfgTwoStep,
+            framing = IssueFraming(emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList()),
+            executiveSummary = "Summary",
+            analysisFrameworkLabel = "CLEO",
+            analysisSections = emptyList(),
+            proceduralAndLimitationNotes = "",
+            cases = emptyList(),
+            statutes = emptyList(),
+            commentary = emptyList(),
+            oscolaFootnotes = emptyList(),
+            tableOfCases = emptyList(),
+            tableOfLegislation = emptyList(),
+            webSearchQueriesExecuted = emptyList(),
+            groundingSources = emptyList(),
+            modelUsed = "Gemini"
+        )
+        val restored = ResearchResultSerializer.fromJson(ResearchResultSerializer.toJson(original), cachedAtMillis = 99L)
+        assertTrue(restored.config.twoStepIssueSpotter)
     }
 }
 

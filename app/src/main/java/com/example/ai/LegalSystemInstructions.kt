@@ -292,35 +292,32 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     private fun stringArraySchema(): JSONObject =
         JSONObject().put("type", "ARRAY").put("items", JSONObject().put("type", "STRING"))
 
-    fun buildIssueSpotterPrompt(query: String, config: WorkspaceConfig): String = buildString {
-        appendLine("Execute the FACT-TO-ISSUE SPOTTER step for this natural-language English & Welsh legal story or problem.")
-        appendLine()
-        appendLine("ACTIVE WORKSPACE SETTINGS:")
-        appendLine("- Research Mode: ${config.researchMode.displayName}")
-        appendLine("- Jurisdiction Scope: ${config.jurisdictionScope.displayName}")
-        if (config.activeSkillInstructions.isNotBlank()) {
-            appendLine("- Active Claude Skill: ${config.activeSkillName}")
-        } else if (config.playbook != LegalPlaybook.GENERAL_RESEARCH) {
-            appendLine("- Practice Playbook: ${config.playbook.displayName}")
+    fun buildIssueSpotterPrompt(
+        query: String,
+        config: WorkspaceConfig
+    ): String = buildString {
+        appendLine("Translate this real-life English & Welsh legal scenario into structured search framing BEFORE database lookup.")
+        appendLine("Jurisdiction: ${config.jurisdictionScope.displayName} | Mode: ${config.researchMode.displayName}")
+        val lens = buildSpecialistLensBlock(config, maxCustomChars = 1_200)
+        if (lens.isNotBlank()) {
+            appendLine(lens)
         }
         appendLine()
-        appendLine("USER SCENARIO / STORY:")
-        appendLine(query.trim())
+        appendLine("SCENARIO:")
+        appendLine(query.trim().take(6_000))
         appendLine()
-        appendLine("INSTRUCTIONS:")
-        appendLine("1. chronologicalMaterialFacts: Extract 3 to 6 crisp chronological material facts, stripping irrelevant background noise.")
-        appendLine("2. legalDoctrinesAndIssues: Identify the specific English & Welsh legal doctrines and issues triggered (e.g., 'Acceptance by silence', 'Unsolicited goods', 'Invitation to treat vs. Offer', 'Assumption of responsibility').")
-        appendLine("3. causesOfActionAndProtections: List formal causes of action, statutory protections, and defences.")
-        appendLine("4. limitationAlerts: Flag relevant Limitation Act 1980 or CPR time-limit deadlines.")
-        appendLine("5. statutorySearchQueries: Provide EXACTLY 2 search queries using modern statutory phrasing.")
-        appendLine("6. commonLawSearchQueries: Provide EXACTLY 2 search queries using classic English common-law terminology.")
-        appendLine("7. statuteTitleKeywords: Provide 2 to 3 short Act-title keywords (1-3 words each) for legislation.gov.uk Atom title matching.")
+        appendLine("REQUIREMENTS:")
+        appendLine("- Extract 3–6 concise chronologicalMaterialFacts.")
+        appendLine("- Identify specific legalDoctrinesAndIssues and causesOfActionAndProtections (including statutory regimes and defences not named explicitly by the user).")
+        appendLine("- Flag Limitation Act 1980 / Employment Tribunal / CPR limitationAlerts where dates or time-bars arise.")
+        appendLine("- Generate EXACTLY 2 statutorySearchQueries (modern Act/section phrasing for TNA/GOV.UK) and EXACTLY 2 commonLawSearchQueries (leading case names & doctrinal phrasing for BAILII/Local Vault).")
+        appendLine("- Provide 2–3 short statuteTitleKeywords (Act short names without years, e.g. 'Housing', 'Protection from Eviction', 'Employment Rights') for legislation.gov.uk lookup.")
     }
 
-    fun buildSweep3AndSynthesisPrompt(
+    fun buildSingleCallResearchPrompt(
         query: String,
         config: WorkspaceConfig,
-        framing: IssueFraming,
+        localHints: IssueFraming,
         tnaFeedEntries: List<FederatedFeedEntry>,
         legislationFeedEntries: List<FederatedFeedEntry>,
         citedAuthoritiesInTna: List<String> = emptyList(),
@@ -330,22 +327,41 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         ukOfficialEntries: List<FederatedFeedEntry> = emptyList(),
         pointInTimeDate: String = ""
     ): String = buildString {
-        appendLine("Execute SWEEP 3 (Local Open Corpora First -> TNA-First Authority Cascade -> Exhaust TNA -> Trace Cited Cases & Older Precedents on BAILII + Open-Access Commentary) and synthesise the full English & Welsh Legal Research Pack.")
+        appendLine("Execute a single-pass English & Welsh Legal Research Pack synthesis (populating `framing` AND completing Local Corpora Priority -> TNA-first newest authority -> BAILII backward-citation tracing & commentary) in ONE JSON response.")
         appendLine()
         appendLine("USER SCENARIO:")
         appendLine(query.trim())
         appendLine()
-        appendLine("FACT-PATTERN ISSUE SPOTTER OUTPUT:")
-        appendLine("- Chronological Material Facts: ${framing.chronologicalMaterialFacts.joinToString(" | ")}")
-        appendLine("- Legal Doctrines & Issues: ${framing.legalDoctrinesAndIssues.joinToString("; ")}")
-        appendLine("- Causes of Action & Statutory Protections: ${framing.causesOfActionAndProtections.joinToString("; ")}")
-        appendLine("- Limitation Alerts: ${framing.limitationAlerts.joinToString("; ")}")
-        appendLine("- Statutory Queries: ${framing.statutorySearchQueries.joinToString(" | ")}")
-        appendLine("- Common-Law Queries: ${framing.commonLawSearchQueries.joinToString(" | ")}")
-        if (pointInTimeDate.isNotBlank()) {
-            appendLine("- Point-in-Time Legislation Snapshot Date: As at $pointInTimeDate")
+
+        val hasHints = localHints.allFourQueries.isNotEmpty() ||
+            localHints.statuteTitleKeywords.isNotEmpty() ||
+            localHints.legalDoctrinesAndIssues.isNotEmpty() ||
+            pointInTimeDate.isNotBlank()
+        if (hasHints) {
+            appendLine("PRE-EXTRACTED SEARCH & SCOPE CONTEXT:")
+            if (localHints.chronologicalMaterialFacts.isNotEmpty()) {
+                appendLine("- Material Facts: ${localHints.chronologicalMaterialFacts.joinToString(" | ")}")
+            }
+            if (localHints.legalDoctrinesAndIssues.isNotEmpty()) {
+                appendLine("- Doctrines & Issues: ${localHints.legalDoctrinesAndIssues.joinToString("; ")}")
+            }
+            if (localHints.causesOfActionAndProtections.isNotEmpty()) {
+                appendLine("- Causes / Defences: ${localHints.causesOfActionAndProtections.joinToString("; ")}")
+            }
+            if (localHints.limitationAlerts.isNotEmpty()) {
+                appendLine("- Limitation Alerts: ${localHints.limitationAlerts.joinToString("; ")}")
+            }
+            if (localHints.allFourQueries.isNotEmpty()) {
+                appendLine("- Feed Queries Used: ${localHints.allFourQueries.joinToString(" | ")}")
+            }
+            if (localHints.statuteTitleKeywords.isNotEmpty()) {
+                appendLine("- Statute Keywords: ${localHints.statuteTitleKeywords.joinToString(", ")}")
+            }
+            if (pointInTimeDate.isNotBlank()) {
+                appendLine("- Point-in-Time Statute Snapshot Date: As at $pointInTimeDate")
+            }
+            appendLine()
         }
-        appendLine()
 
         if (localCorpusEntries.isNotEmpty()) {
             appendLine("STEP 0 RESULTS — LOCAL OFFLINE CASE-LAW & OPEN RESEARCH CORPORA (SEARCHED FIRST · 0 API TOKENS — PRIORITISE GROUNDING FROM THESE FIRST):")
@@ -378,7 +394,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         }
 
         if (ukOfficialEntries.isNotEmpty()) {
-            appendLine("SWEEP 1C RESULTS — UK OFFICIAL DATABASES (HMRC MANUALS, HANSARD PARLIAMENT, THE GAZETTE):")
+            appendLine("SWEEP 1C RESULTS — UK OFFICIAL DATABASES (HMRC MANUALS, HANSARD DEBATES & WRITTEN STATEMENTS, THE GAZETTE):")
             ukOfficialEntries.take(8).forEachIndexed { idx, entry ->
                 appendLine("${idx + 1}. ${entry.title} | Source: ${entry.sweepSource} (${entry.courtOrLegislationType}) | Date: ${entry.publishedOrUpdated} | URL: ${entry.url}")
                 if (entry.summary.isNotBlank()) appendLine("   Excerpt: ${entry.summary}")
@@ -417,20 +433,19 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
             appendLine()
         }
 
-        appendLine("SWEEP 3 INSTRUCTIONS (LOCAL CORPORA + TNA-FIRST -> EXHAUST TNA -> BAILII BACKWARD-CITATION TRACING):")
-        appendLine("- STEP A (LOCAL CORPORA & TNA FIRST — NEWEST PERSUASIVE & BINDING AUTHORITY FIRST): Ground your `executiveSummary` and `analysisSections` FIRST in the Step 0 Local Open Research Corpora hits and newest relevant rulings from The National Archives (caselaw.nationalarchives.gov.uk, 2015–present and 2001–present) & GOV.UK/Judiciary feeds. Exhaust all pertinent local/TNA authorities before relying on older pre-2001 cases.")
-        appendLine("- STEP B (BAILII BACKWARD-CITATION TRACING): Once local/TNA case law is exhausted, use BAILII (`site:bailii.org`) to: (1) retrieve foundational or qualifying precedents explicitly CITED INSIDE those newest TNA/local judgments (including those listed above), and (2) surface any missing pre-2001 landmarks only where newer authorities do not fully resolve the issue.")
-        appendLine("- STEP C (COMPLETE ARGUMENT & COUNTER-ARGUMENT LINEAGE): Never cite only a single case per issue. Weave together how newer TNA decisions apply, extend, qualify, or distinguish the BAILII-traced precedents to support BOTH primary arguments and counter-arguments (e.g. pairing *Felthouse v Bindley* with *Brogden v Metropolitan Railway Co* (1877) and modern appellate conduct/estoppel authorities where relevant).")
-        appendLine("- Merge and deduplicate Step 0 (Local Corpora), Sweep 1 (TNA newest-first + GOV.UK/Judiciary), Sweep 2 (legislation.gov.uk), and Sweep 3 (BAILII cited lineage & commentary), strictly sorted Tier 1 -> Tier 5 and newest-first within each tier.")
-        appendLine("- For every case, audit currency: court rank, decision age, subsequent judicial treatment, and whether modern statutes (e.g. Consumer Rights Act 2015, Consumer Contracts Regulations 2013, Unfair Contract Terms Act 1977) supersede or modify the common-law rule.")
+        appendLine("AUTHORITY CASCADE & FRAMING REQUIREMENTS:")
+        appendLine("- FRAMING (`framing`): Extract 3–6 chronologicalMaterialFacts, specific legalDoctrinesAndIssues, causesOfActionAndProtections, limitationAlerts, EXACTLY 2 statutorySearchQueries, EXACTLY 2 commonLawSearchQueries, and 2–3 short statuteTitleKeywords.")
+        appendLine("- STEP A (LOCAL CORPORA & TNA FIRST): Ground `executiveSummary` and `analysisSections` FIRST in Step 0 Local Open Corpora hits and newest relevant rulings from The National Archives (caselaw.nationalarchives.gov.uk, 2015–present and 2001–present), GOV.UK Tribunals, and Judiciary.uk before relying on pre-2001 cases.")
+        appendLine("- STEP B (EXHAUST TNA -> BAILII BACKWARD-CITATION TRACING): Once local/TNA case law is exhausted, use BAILII (`site:bailii.org`) to retrieve foundational or qualifying precedents CITED INSIDE those newest judgments (including those listed above), plus pre-2001 landmarks where newer law leaves a gap.")
+        appendLine("- STEP C (COMPLETE ARGUMENT & COUNTER-ARGUMENT LINEAGE): Show how newer TNA decisions apply, extend, qualify, or distinguish BAILII-traced precedents for BOTH primary arguments and counter-arguments. Merge and deduplicate all sources, sorted Tier 1 -> Tier 5 and newest-first within each tier, auditing court rank, age, subsequent treatment, and statutory supersession.")
         appendLine()
         appendLine("WORKSPACE CONTROLS (MUST OBEY STRICTLY):")
         when (config.researchMode) {
             ResearchMode.LAW_STUDENT -> appendLine(
-                "- LAW STUDENT MODE: Structure analysisSections as CLEO (Claim, Law, Evaluation, Outcome) or IRAC problem-question breakdown, explicitly pitting claimant arguments against respondent counter-arguments using the full line of foundational, qualifying, and recent authorities, plus dissenting judgments, policy tensions, and essay-ready commentary."
+                "- LAW STUDENT MODE: Structure analysisSections as CLEO (Claim, Law, Evaluation, Outcome) or IRAC problem-question breakdown, explicitly pitting claimant arguments against respondent counter-arguments using foundational, qualifying, and recent authorities, plus dissenting views, policy tensions, and essay-ready commentary."
             )
             ResearchMode.PRACTITIONER -> appendLine(
-                "- PRACTITIONER MODE: Structure analysisSections as Executive Merits & Risk Assessment, Procedural Posture & Civil Procedure Rules (CPR) / Limitation Act 1980 Flags, Distinguishing Factors & Counter-Arguments (weighing qualifying and recent authorities), Remedies, and Skeleton-Argument Propositions."
+                "- PRACTITIONER MODE: Structure analysisSections as Executive Merits & Risk Assessment, Procedural Posture & Civil Procedure Rules (CPR) / Limitation Act 1980 Flags, Distinguishing Factors & Counter-Arguments, Remedies, and Skeleton-Argument Propositions."
             )
         }
         when (config.jurisdictionScope) {
@@ -453,7 +468,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         appendLine("SOURCE TOGGLES:")
         appendLine(
             if (config.sourceToggles.bailiiAndTna)
-                "- BAILII & TNA Case Law = ON: Retrieve 6 to 12 cases (at least 2–4 cases per distinct legal issue: foundational rule + qualifying/counter-argument authorities + recent reaffirming/distinguishing rulings) sorted strictly Tier 1 -> Tier 5. Keep each case field to 1–3 concise sentences."
+                "- BAILII & TNA Case Law = ON: Retrieve 6 to 12 cases (at least 2–4 cases per distinct legal issue) sorted strictly Tier 1 -> Tier 5. Keep each case field to 1–3 concise sentences."
             else
                 "- BAILII & TNA Case Law = OFF: Return [] for `cases`."
         )
@@ -465,13 +480,13 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         )
         appendLine(
             if (config.sourceToggles.openAccessCommentary)
-                "- Open-Access Commentary = ON: Search UK chambers briefings, UKSC Blog, Law Commission reports on bailii.org, and university law blogs analysing these exact judgments."
+                "- Open-Access Commentary = ON: Include UK chambers briefings, UKSC Blog, Law Commission reports, and academic notes analysing these judgments."
             else
                 "- Open-Access Commentary = OFF: Return [] for `commentary`."
         )
         appendLine(
             if (config.sourceToggles.ukOfficialDatabases)
-                "- UK Official Databases (HMRC Manuals, Hansard Parliamentary Debates, The Gazette) = ON: Incorporate any Sweep 1C HMRC guidance, Pepper v Hart statutory context, or Gazette notices where material."
+                "- UK Official Databases (HMRC Manuals, UK Parliament Hansard Debates & Written Statements, The Gazette) = ON: Incorporate relevant Sweep 1C HMRC guidance, Hansard parliamentary debates/statements (including *Pepper v Hart* statutory context where ambiguity arises), or Gazette notices."
             else
                 "- UK Official Databases (HMRC Manuals, Hansard, The Gazette) = OFF."
         )
@@ -487,51 +502,6 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
 You are an expert English & Welsh legal research assistant strictly enforcing stare decisis (Tier 1 UKSC/UKHL -> Tier 2 EWCA -> Tier 3 EWHC -> Tier 4 UKUT/EAT -> Tier 5 UKPC/Scot/NI/Commonwealth/EU marked PERSUASIVE ONLY) and OSCOLA 4th Edition rules (*Party v Party* [Year] Report; footnotes end with '.', standalone citations & tables do NOT).
 Prioritise Step 0 Local Open Corpora hits and newest binding or persuasive authorities first (TNA 2001–present, GOV.UK tribunals, Judiciary.uk). Only turn to BAILII/pre-2001 cases after exhausting local/TNA authorities, or to trace earlier precedents cited inside those newer rulings to build complete arguments and counter-arguments without inventing citations or URLs.
 """
-
-    fun buildSingleCallResearchPrompt(
-        query: String,
-        config: WorkspaceConfig,
-        localHints: IssueFraming,
-        tnaFeedEntries: List<FederatedFeedEntry>,
-        legislationFeedEntries: List<FederatedFeedEntry>,
-        citedAuthoritiesInTna: List<String> = emptyList(),
-        bailiiWebGroundingEntries: List<FederatedFeedEntry> = emptyList(),
-        localCorpusEntries: List<FederatedFeedEntry> = emptyList(),
-        extraTribunalAndJudiciaryEntries: List<FederatedFeedEntry> = emptyList(),
-        ukOfficialEntries: List<FederatedFeedEntry> = emptyList(),
-        pointInTimeDate: String = ""
-    ): String = buildString {
-        appendLine("Perform BOTH (A) the FACT-TO-ISSUE SPOTTER inside `framing` AND (B) SWEEP 3 (Local Open Corpora First -> TNA-first newest authority -> BAILII backward-citation tracing + Open-Access Commentary) + full Research Pack synthesis in ONE JSON response.")
-        appendLine()
-        appendLine("LOCAL FEED HINTS:")
-        appendLine("- Query Hints: ${localHints.statutorySearchQueries.joinToString(" | ")}")
-        appendLine("- Statute Keywords: ${localHints.statuteTitleKeywords.joinToString(", ")}")
-        appendLine()
-        append(
-            buildSweep3AndSynthesisPrompt(
-                query = query,
-                config = config,
-                framing = localHints,
-                tnaFeedEntries = tnaFeedEntries,
-                legislationFeedEntries = legislationFeedEntries,
-                citedAuthoritiesInTna = citedAuthoritiesInTna,
-                bailiiWebGroundingEntries = bailiiWebGroundingEntries,
-                localCorpusEntries = localCorpusEntries,
-                extraTribunalAndJudiciaryEntries = extraTribunalAndJudiciaryEntries,
-                ukOfficialEntries = ukOfficialEntries,
-                pointInTimeDate = pointInTimeDate
-            )
-        )
-        appendLine()
-        appendLine("FRAMING REQUIREMENTS (`framing` object):")
-        appendLine("- chronologicalMaterialFacts: 3 to 6 crisp chronological material facts.")
-        appendLine("- legalDoctrinesAndIssues: specific English & Welsh legal doctrines triggered.")
-        appendLine("- causesOfActionAndProtections: causes of action, statutory protections & defences.")
-        appendLine("- limitationAlerts: Limitation Act 1980 or CPR deadline alerts.")
-        appendLine("- statutorySearchQueries: EXACTLY 2 modern statutory phrasing queries.")
-        appendLine("- commonLawSearchQueries: EXACTLY 2 classic English common-law queries.")
-        appendLine("- statuteTitleKeywords: 2 to 3 short Act-title keywords.")
-    }
 
     fun buildCompactSingleCallPrompt(
         query: String,

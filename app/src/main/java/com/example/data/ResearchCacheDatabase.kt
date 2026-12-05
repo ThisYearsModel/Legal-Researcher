@@ -101,6 +101,7 @@ class ResearchCacheRepository(private val dao: ResearchCacheDao) {
             append("|").append(config.sourceToggles.openAccessCommentary)
             append("|").append(config.sourceToggles.ukOfficialDatabases)
             append("|").append(config.deepAnalysisPro)
+            append("|").append(config.twoStepIssueSpotter)
             append("|").append(config.playbook.name)
             append("|").append(config.activeSkillId)
             append("|").append(config.activeSkillInstructions.hashCode())

@@ -54,6 +54,7 @@ class WorkspacePreferencesRepository(private val context: Context) {
         val PRIORITISE_LOCAL_CORPUS = booleanPreferencesKey("prioritise_local_corpus")
         val SOURCE_UK_OFFICIAL_DATABASES = booleanPreferencesKey("source_uk_official_databases")
         val POINT_IN_TIME_DATE = stringPreferencesKey("point_in_time_date")
+        val TWO_STEP_ISSUE_SPOTTER = booleanPreferencesKey("two_step_issue_spotter")
     }
 
     val importedSkills: Flow<List<ImportedLegalSkill>> = context.workspaceDataStore.data.map { prefs ->
@@ -86,6 +87,7 @@ class WorkspacePreferencesRepository(private val context: Context) {
             jurisdictionScope = scope,
             sourceToggles = toggles,
             deepAnalysisPro = prefs[Keys.DEEP_ANALYSIS_PRO] ?: false,
+            twoStepIssueSpotter = prefs[Keys.TWO_STEP_ISSUE_SPOTTER] ?: false,
             playbook = playbook,
             activeSkillId = activeSkill?.id.orEmpty(),
             activeSkillName = activeSkill?.name.orEmpty(),
@@ -161,6 +163,12 @@ class WorkspacePreferencesRepository(private val context: Context) {
     suspend fun setDeepAnalysisPro(enabled: Boolean) {
         context.workspaceDataStore.edit { prefs ->
             prefs[Keys.DEEP_ANALYSIS_PRO] = enabled
+        }
+    }
+
+    suspend fun setTwoStepIssueSpotter(enabled: Boolean) {
+        context.workspaceDataStore.edit { prefs ->
+            prefs[Keys.TWO_STEP_ISSUE_SPOTTER] = enabled
         }
     }
 

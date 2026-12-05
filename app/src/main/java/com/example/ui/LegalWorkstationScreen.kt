@@ -393,15 +393,6 @@ fun LegalWorkstationScreen(
                                 }
                             }
                             IconButton(
-                                onClick = { showSkillsModal = true },
-                                modifier = Modifier.testTag("skills_plugins_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Extension,
-                                    contentDescription = "Open UK Legal Playbooks and Claude Plugins"
-                                )
-                            }
-                            IconButton(
                                 onClick = { showSettingsModal = true },
                                 modifier = Modifier.testTag("byok_settings_button")
                             ) {
@@ -459,8 +450,6 @@ fun LegalWorkstationScreen(
                                 onLoadDocument = {
                                     loadDocumentLauncher.launch(arrayOf("text/plain", "text/markdown", "text/*", "*/*"))
                                 },
-                                onOpenPlaybooks = { showSkillsModal = true },
-                                activeLensLabel = config.activeLensLabel,
                                 onSubmit = {
                                     focusManager.clearFocus()
                                     viewModel.submitResearch(forceRefresh = false)
@@ -567,6 +556,7 @@ fun LegalWorkstationScreen(
                         onToggleUkOfficial = viewModel::setUkOfficialDatabases,
                         onSetPointInTimeDate = viewModel::setPointInTimeDate,
                         onToggleDeepAnalysisPro = viewModel::setDeepAnalysisPro,
+                        onToggleTwoStepIssueSpotter = viewModel::setTwoStepIssueSpotter,
                         onOpenSkillsDialog = { showSkillsModal = true },
                         modifier = Modifier.padding(top = 12.dp)
                     )
@@ -593,6 +583,7 @@ fun LegalWorkstationScreen(
                             onToggleUkOfficial = viewModel::setUkOfficialDatabases,
                             onSetPointInTimeDate = viewModel::setPointInTimeDate,
                             onToggleDeepAnalysisPro = viewModel::setDeepAnalysisPro,
+                            onToggleTwoStepIssueSpotter = viewModel::setTwoStepIssueSpotter,
                             onOpenSkillsDialog = {
                                 coroutineScope.launch { drawerState.close() }
                                 showSkillsModal = true
@@ -639,10 +630,15 @@ private fun QuickWorkspaceRibbon(
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (showConfigureAction) {
+            val modeSummary = listOfNotNull(
+                config.researchMode.shortLabel,
+                config.jurisdictionScope.shortLabel,
+                "2-Step".takeIf { config.twoStepIssueSpotter }
+            ).joinToString(" · ")
             QuickRibbonPill(
-                label = "${config.researchMode.shortLabel} · ${config.jurisdictionScope.shortLabel}",
+                label = modeSummary,
                 icon = Icons.Default.Tune,
-                highlighted = false,
+                highlighted = config.twoStepIssueSpotter,
                 onClick = onOpenControls
             )
         }
@@ -791,8 +787,6 @@ private fun QueryInputCard(
     onQueryChange: (String) -> Unit,
     onSelectScenario: (SampleLegalScenario) -> Unit,
     onLoadDocument: () -> Unit,
-    onOpenPlaybooks: () -> Unit,
-    activeLensLabel: String,
     onSubmit: () -> Unit
 ) {
     Surface(
@@ -878,14 +872,14 @@ private fun QueryInputCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedButton(
                     onClick = onLoadDocument,
                     enabled = !isRunning,
                     shape = MaterialTheme.shapes.medium,
                     modifier = Modifier
-                        .weight(1f)
                         .heightIn(min = 48.dp)
                         .testTag("load_contract_doc_button")
                 ) {
@@ -895,50 +889,34 @@ private fun QueryInputCard(
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Load .txt/.md Doc", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Load Doc", maxLines = 1)
                 }
-                OutlinedButton(
-                    onClick = onOpenPlaybooks,
-                    enabled = !isRunning,
+                Button(
+                    onClick = onSubmit,
+                    enabled = !isRunning && queryText.isNotBlank(),
                     shape = MaterialTheme.shapes.medium,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
-                        .testTag("query_playbooks_button")
+                        .testTag("research_authorities_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Extension,
+                        imageVector = Icons.Default.Search,
                         contentDescription = null,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(18.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(activeLensLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.action_research_authorities),
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-            }
-
-            Button(
-                onClick = onSubmit,
-                enabled = !isRunning && queryText.isNotBlank(),
-                shape = MaterialTheme.shapes.medium,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp)
-                    .testTag("research_authorities_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Search,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = stringResource(R.string.action_research_authorities),
-                    style = MaterialTheme.typography.labelLarge
-                )
             }
         }
     }
@@ -987,7 +965,7 @@ private fun WelcomeWorkstationCard() {
                 CapabilityTile(
                     icon = Icons.Default.AccountBalance,
                     title = "HMRC · Hansard · Gazette",
-                    detail = "Free UK official manuals, Pepper v Hart debates & Point-in-Time Acts.",
+                    detail = "HMRC manuals, full modern Hansard (debates & written statements) & Point-in-Time Acts.",
                     modifier = Modifier.weight(1f)
                 )
                 CapabilityTile(

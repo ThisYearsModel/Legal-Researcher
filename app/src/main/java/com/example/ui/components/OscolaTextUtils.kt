@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.HistoryEdu
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.TravelExplore
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.Description
@@ -300,6 +301,7 @@ fun WorkspaceControlsContent(
     onToggleUkOfficial: (Boolean) -> Unit = {},
     onSetPointInTimeDate: (String) -> Unit = {},
     onToggleDeepAnalysisPro: (Boolean) -> Unit,
+    onToggleTwoStepIssueSpotter: (Boolean) -> Unit = {},
     onOpenSkillsDialog: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -406,6 +408,18 @@ fun WorkspaceControlsContent(
                 checked = config.deepAnalysisPro,
                 onCheckedChange = onToggleDeepAnalysisPro,
                 tag = "toggle_deep_analysis_pro"
+            )
+            SourceToggleRow(
+                title = "2-Step AI Issue Spotter",
+                subtitle = if (config.twoStepIssueSpotter) {
+                    "Pre-translates everyday facts into legal doctrines & queries before database sweeps (+1 fast Flash call)"
+                } else {
+                    "1-call quota saver + 0-token legal synonym mapping active"
+                },
+                icon = Icons.Default.TravelExplore,
+                checked = config.twoStepIssueSpotter,
+                onCheckedChange = onToggleTwoStepIssueSpotter,
+                tag = "toggle_two_step_issue_spotter"
             )
         }
 
@@ -558,7 +572,7 @@ fun WorkspaceControlsContent(
             )
             SourceToggleRow(
                 title = "UK Official Databases",
-                subtitle = "HMRC Manuals, Hansard debates (Pepper v Hart) & The Gazette",
+                subtitle = "HMRC Manuals, Hansard (Debates & Written Statements) & The Gazette",
                 icon = Icons.Default.AccountBalance,
                 checked = config.sourceToggles.ukOfficialDatabases,
                 onCheckedChange = onToggleUkOfficial,

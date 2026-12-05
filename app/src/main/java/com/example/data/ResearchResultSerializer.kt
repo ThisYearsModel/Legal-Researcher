@@ -26,6 +26,7 @@ object ResearchResultSerializer {
                 put("researchMode", result.config.researchMode.name)
                 put("jurisdictionScope", result.config.jurisdictionScope.name)
                 put("deepAnalysisPro", result.config.deepAnalysisPro)
+                put("twoStepIssueSpotter", result.config.twoStepIssueSpotter)
                 put("bailiiAndTna", result.config.sourceToggles.bailiiAndTna)
                 put("legislationGovUk", result.config.sourceToggles.legislationGovUk)
                 put("openAccessCommentary", result.config.sourceToggles.openAccessCommentary)
@@ -139,6 +140,7 @@ object ResearchResultSerializer {
                 ukOfficialDatabases = cfgObj.optBoolean("ukOfficialDatabases", true)
             ),
             deepAnalysisPro = cfgObj.optBoolean("deepAnalysisPro", false),
+            twoStepIssueSpotter = cfgObj.optBoolean("twoStepIssueSpotter", false),
             playbook = LegalPlaybook.fromStored(cfgObj.optCleanString("playbook")),
             activeSkillId = cfgObj.optCleanString("activeSkillId"),
             activeSkillName = cfgObj.optCleanString("activeSkillName"),

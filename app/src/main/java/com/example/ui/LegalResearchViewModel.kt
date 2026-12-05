@@ -186,6 +186,10 @@ class LegalResearchViewModel(application: Application) : AndroidViewModel(applic
         viewModelScope.launch { prefsRepo.setDeepAnalysisPro(enabled) }
     }
 
+    fun setTwoStepIssueSpotter(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setTwoStepIssueSpotter(enabled) }
+    }
+
     fun citatorKeyFor(caseItem: CaseAuthority): String =
         "${caseItem.caseName}|${caseItem.oscolaCitation}"
 
@@ -453,31 +457,52 @@ class LegalResearchViewModel(application: Application) : AndroidViewModel(applic
                     }
                 }
 
-                // Step 0, 1 & 2 (0 API tokens): Local keyword extraction + Local Corpora + Live UK/EU Feeds
+                // Step 0 (0 API tokens): Zero-token legal synonym & keyword extraction
                 val localHints = researchRepo.extractLocalSearchHints(query)
                 currentFraming = localHints
+
+                // Optional Step 0.5 (2-Step Issue Spotter): LLM translates everyday real-life scenarios into legal doctrines/queries before sweeps
+                val sweepFraming = if (config.twoStepIssueSpotter) {
+                    _uiState.value = ResearchUiState.Running(
+                        stage = PipelineStage.STAGE_A_ISSUE_SPOTTER,
+                        partialFraming = localHints
+                    )
+                    researchRepo.runStageAIssueSpotter(
+                        query = query,
+                        config = config,
+                        byok = byok,
+                        localFallbackHints = localHints,
+                        firebaseAvailable = isFirebaseAvailable
+                    ).also { spotted ->
+                        currentFraming = spotted
+                    }
+                } else {
+                    localHints
+                }
+
+                // Step 1 & 2 (0 API tokens): Local Corpora + Live UK/EU Feeds
                 _uiState.value = ResearchUiState.Running(
                     stage = PipelineStage.STAGE_B_FEDERATED_SWEEPS,
-                    partialFraming = localHints
+                    partialFraming = sweepFraming
                 )
                 val sweepsBundle = researchRepo.runFederatedSweeps1And2(
-                    framing = localHints,
+                    framing = sweepFraming,
                     config = config,
                     byok = byok,
                     localCorpusRepo = localCorpusRepo
                 )
                 currentZeroTokenHits = researchRepo.collectZeroTokenFeedEntries(sweepsBundle)
 
-                // Step 3 (1 Single AI Call): Fact-Pattern Issue Spotter + Sweep 3 Grounding + Synthesis
+                // Step 3 (Grounded Synthesis): Grounded synthesis & precedent ranking
                 _uiState.value = ResearchUiState.Running(
                     stage = PipelineStage.STAGE_C_GROUNDED_SYNTHESIS,
-                    partialFraming = localHints
+                    partialFraming = sweepFraming
                 )
                 val result = researchRepo.runSingleCallResearch(
                     query = query,
                     config = config,
                     byok = byok,
-                    localHints = localHints,
+                    localHints = sweepFraming,
                     sweepsBundle = sweepsBundle,
                     firebaseAvailable = isFirebaseAvailable
                 )

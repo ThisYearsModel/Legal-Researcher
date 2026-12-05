@@ -51,6 +51,28 @@ class FederatedAtomSearchClient {
         val gazetteEntries: List<FederatedFeedEntry> = emptyList(),
         val pointInTimeDateUsed: String = "",
         val skippedExternalGroundingForLocalSavings: Boolean = false
+    ) {
+        fun allEntries(): List<FederatedFeedEntry> =
+            localCorpusEntries +
+                tnaEntries +
+                govUkTribunalEntries +
+                judiciaryEntries +
+                eurLexEntries +
+                hmrcEntries +
+                hansardEntries +
+                gazetteEntries +
+                legislationEntries +
+                bailiiWebGroundingEntries
+    }
+
+    private data class LegalSynonymRule(
+        val triggers: List<String>,
+        val doctrine: String,
+        val causeOrProtection: String = "",
+        val statutoryQuery: String,
+        val commonLawQuery: String = "",
+        val statuteKeywords: List<String> = emptyList(),
+        val limitationAlert: String = ""
     )
 
     fun extractLocalSearchHints(query: String): IssueFraming {
@@ -64,12 +86,170 @@ class FederatedAtomSearchClient {
             "rights", "liabilities", "consequences", "whether", "claim", "separately", "posted"
         )
         val actRegex = Regex("""\b([A-Z][A-Za-z()'&\s-]{3,45}?\s+Act\s+\d{4})\b""")
-        val actKeywords = actRegex.findAll(query)
+        val explicitActKeywords = actRegex.findAll(query)
             .map { it.groupValues[1].replace(Regex("""\s+Act\s+\d{4}$""", RegexOption.IGNORE_CASE), "").trim() }
             .filter { it.isNotBlank() }
             .distinct()
             .take(3)
             .toList()
+
+        val lower = query.lowercase()
+        val synonymRules = listOf(
+            LegalSynonymRule(
+                triggers = listOf("deposit", "landlord", "tenant", "tenancy", "rent", "evict", "section 21", "s 21", "lock"),
+                doctrine = "Residential tenancy & deposit protection",
+                causeOrProtection = "Housing Act 2004 ss 213–215; Protection from Eviction Act 1977",
+                statutoryQuery = "Housing Act 2004 tenancy deposit Protection from Eviction",
+                commonLawQuery = "Street v Mountford residential tenancy unlawful eviction",
+                statuteKeywords = listOf("Housing", "Protection from Eviction", "Tenant Fees")
+            ),
+            LegalSynonymRule(
+                triggers = listOf("mould", "mold", "damp", "disrepair", "leak", "boiler", "unfit", "habitation"),
+                doctrine = "Housing disrepair & fitness for human habitation",
+                causeOrProtection = "Homes (Fitness for Human Habitation) Act 2018; Landlord and Tenant Act 1985 s 11",
+                statutoryQuery = "Landlord and Tenant Act 1985 fitness human habitation",
+                commonLawQuery = "Southwark LBC v Mills repairing covenant disrepair",
+                statuteKeywords = listOf("Landlord and Tenant", "Homes (Fitness for Human Habitation)")
+            ),
+            LegalSynonymRule(
+                triggers = listOf("fired", "sacked", "dismiss", "redundant", "redundancy", "whistleblow", "tribunal", "constructive", "resign"),
+                doctrine = "Unfair dismissal & workplace protections",
+                causeOrProtection = "Employment Rights Act 1996 unfair dismissal / s 43A whistleblowing",
+                statutoryQuery = "Employment Rights Act 1996 unfair dismissal whistleblowing",
+                commonLawQuery = "Malik v BCCI constructive dismissal trust and confidence",
+                statuteKeywords = listOf("Employment Rights"),
+                limitationAlert = "Employment Tribunal: 3 months less 1 day (ACAS early conciliation required)"
+            ),
+            LegalSynonymRule(
+                triggers = listOf("discriminat", "harass", "disability", "reasonable adjustment", "pregnant", "maternity", "race", "sex", "age"),
+                doctrine = "Equality & unlawful discrimination",
+                causeOrProtection = "Equality Act 2010 direct/indirect discrimination & s 20 adjustments",
+                statutoryQuery = "Equality Act 2010 discrimination reasonable adjustments",
+                commonLawQuery = "Chief Constable of West Yorkshire v Khan Equality Act",
+                statuteKeywords = listOf("Equality"),
+                limitationAlert = "Equality Act claim: 3 months (ET) or 6 months (County Court)"
+            ),
+            LegalSynonymRule(
+                triggers = listOf("contractor", "ir35", "freelance", "personal service company", "substitution", "self-employed", "gig"),
+                doctrine = "Employment status & off-payroll IR35",
+                causeOrProtection = "ITEPA 2003 Pt 2 Ch 8/10; Employment Rights Act 1996 s 230",
+                statutoryQuery = "ITEPA 2003 off-payroll employment status substitution",
+                commonLawQuery = "Autoclenz Ready Mixed Concrete Uber BV v Aslam",
+                statuteKeywords = listOf("Income Tax (Earnings and Pensions)", "Employment Rights")
+            ),
+            LegalSynonymRule(
+                triggers = listOf("faulty", "refund", "defective", "repair", "consumer", "warranty", "bought", "shop", "online order", "delivery"),
+                doctrine = "Consumer goods & statutory implied quality",
+                causeOrProtection = "Consumer Rights Act 2015 ss 9–11, 20–24, 49, 62",
+                statutoryQuery = "Consumer Rights Act 2015 satisfactory quality refund",
+                commonLawQuery = "Cavendish Square Holding Makdessi unfair contract terms",
+                statuteKeywords = listOf("Consumer Rights")
+            ),
+            LegalSynonymRule(
+                triggers = listOf("unsolicited", "silence", "invoice", "inertia", "offer", "accept", "postal", "revocation"),
+                doctrine = "Contract formation, acceptance by silence & inertia selling",
+                causeOrProtection = "Consumer Contracts Regulations 2013; Consumer Rights Act 2015",
+                statutoryQuery = "Consumer Contracts Regulations inertia selling unsolicited goods",
+                commonLawQuery = "Felthouse v Bindley Brogden acceptance by conduct silence",
+                statuteKeywords = listOf("Consumer Rights", "Consumer Contracts")
+            ),
+            LegalSynonymRule(
+                triggers = listOf("indemnity", "liability cap", "exclusion", "penalty", "liquidated", "auto-renew", "misrepresent", "misleading", "false statement"),
+                doctrine = "Contractual risk allocation, exclusion clauses & misrepresentation",
+                causeOrProtection = "Unfair Contract Terms Act 1977; Misrepresentation Act 1967",
+                statutoryQuery = "Unfair Contract Terms Act 1977 Misrepresentation Act 1967",
+                commonLawQuery = "Triple Point Technology Makdessi penalty exclusion clause",
+                statuteKeywords = listOf("Unfair Contract Terms", "Misrepresentation")
+            ),
+            LegalSynonymRule(
+                triggers = listOf("negligen", "dry rot", "surveyor", "valuer", "slip", "trip", "fell", "injury", "injured", "duty of care", "medical", "hospital"),
+                doctrine = "Negligence, occupiers' liability & duty of care",
+                causeOrProtection = "Occupiers' Liability Act 1957; Latent Damage Act 1986",
+                statutoryQuery = "Occupiers Liability Act 1957 Limitation Act 1980 latent damage",
+                commonLawQuery = "Caparo Robinson v Chief Constable duty of care negligence",
+                statuteKeywords = listOf("Occupiers' Liability", "Limitation"),
+                limitationAlert = "Limitation Act 1980: 3 yrs personal injury (s 11); 6 yrs tort / 3 yrs latent knowledge (ss 2, 14A)"
+            ),
+            LegalSynonymRule(
+                triggers = listOf("gdpr", "data breach", "personal data", "privacy", "ico", "leaked", "cctv", "surveillance", "dsar"),
+                doctrine = "Data protection & misuse of private information",
+                causeOrProtection = "UK GDPR; Data Protection Act 2018 s 168",
+                statutoryQuery = "Data Protection Act 2018 UK GDPR compensation breach",
+                commonLawQuery = "Lloyd v Google Vidal-Hall misuse of private information",
+                statuteKeywords = listOf("Data Protection")
+            ),
+            LegalSynonymRule(
+                triggers = listOf("defam", "libel", "slander", "reputation", "review", "accusation", "post online"),
+                doctrine = "Defamation & serious harm threshold",
+                causeOrProtection = "Defamation Act 2013 ss 1–4",
+                statutoryQuery = "Defamation Act 2013 serious harm honest opinion",
+                commonLawQuery = "Lachaux v Independent Print serious harm defamation",
+                statuteKeywords = listOf("Defamation"),
+                limitationAlert = "Limitation Act 1980 s 4A: 1 year strict limitation for defamation"
+            ),
+            LegalSynonymRule(
+                triggers = listOf("council", "local authority", "home office", "secretary of state", "judicial review", "planning", "unlawful decision", "ultra vires"),
+                doctrine = "Public law judicial review & procedural fairness",
+                causeOrProtection = "Senior Courts Act 1981 s 31; Human Rights Act 1998",
+                statutoryQuery = "Senior Courts Act 1981 judicial review Human Rights Act",
+                commonLawQuery = "Wednesbury GCHQ Padfield judicial review illegality",
+                statuteKeywords = listOf("Senior Courts", "Human Rights"),
+                limitationAlert = "CPR r 54.5: Judicial review claim must be filed promptly and within 3 months (6 weeks planning)"
+            ),
+            LegalSynonymRule(
+                triggers = listOf("noise", "smell", "boundary", "fence", "right of way", "easement", "trespass", "neighbour", "neighbor", "overhang"),
+                doctrine = "Private nuisance, trespass & easements",
+                causeOrProtection = "Law of Property Act 1925 s 62; common law nuisance",
+                statutoryQuery = "Law of Property Act 1925 easement boundary nuisance",
+                commonLawQuery = "Fearn v Tate Gallery Coventry v Lawrence private nuisance",
+                statuteKeywords = listOf("Law of Property")
+            ),
+            LegalSynonymRule(
+                triggers = listOf("will", "probate", "estate", "inherit", "executor", "dependant", "dependent", "disinherit"),
+                doctrine = "Succession, wills & family provision",
+                causeOrProtection = "Inheritance (Provision for Family and Dependants) Act 1975",
+                statutoryQuery = "Inheritance Provision for Family and Dependants Act 1975",
+                commonLawQuery = "Ilott v The Blue Cross testamentary freedom family provision",
+                statuteKeywords = listOf("Inheritance (Provision for Family and Dependants)", "Wills"),
+                limitationAlert = "1975 Act s 4: 6 months from grant of probate/representation"
+            ),
+            LegalSynonymRule(
+                triggers = listOf("divorce", "matrimonial", "spouse", "maintenance", "custody", "child arrangements", "prenup"),
+                doctrine = "Matrimonial financial remedies & family law",
+                causeOrProtection = "Matrimonial Causes Act 1973 s 25; Children Act 1989",
+                statutoryQuery = "Matrimonial Causes Act 1973 financial remedy sharing",
+                commonLawQuery = "White v White Miller Radmacher financial provision",
+                statuteKeywords = listOf("Matrimonial Causes", "Children")
+            ),
+            LegalSynonymRule(
+                triggers = listOf("bankrupt", "insolven", "winding up", "statutory demand", "liquidat", "administrator", "creditor"),
+                doctrine = "Insolvency & corporate rescue",
+                causeOrProtection = "Insolvency Act 1986",
+                statutoryQuery = "Insolvency Act 1986 statutory demand winding up",
+                commonLawQuery = "Sequana BTI 2014 creditor duty insolvency",
+                statuteKeywords = listOf("Insolvency")
+            ),
+            LegalSynonymRule(
+                triggers = listOf("arrest", "police", "assault", "self-defence", "self defence", "theft", "stolen", "fraud", "stop and search"),
+                doctrine = "Criminal liability, police powers & defences",
+                causeOrProtection = "PACE 1984; Offences Against the Person Act 1861; Theft Act 1968",
+                statutoryQuery = "Police and Criminal Evidence Act 1984 Theft Act 1968",
+                commonLawQuery = "Ivey v Genting R v Ghosh R v Ireland dishonesty assault",
+                statuteKeywords = listOf("Police and Criminal Evidence", "Theft", "Fraud")
+            ),
+            LegalSynonymRule(
+                triggers = listOf("wales", "welsh", "cardiff", "swansea", "senedd", "occupation contract", "renting homes"),
+                doctrine = "Devolved Welsh housing & Senedd legislation",
+                causeOrProtection = "Renting Homes (Wales) Act 2016",
+                statutoryQuery = "Renting Homes Wales Act 2016 occupation contract",
+                commonLawQuery = "Renting Homes Wales Act possession notice written statement",
+                statuteKeywords = listOf("Renting Homes (Wales)")
+            )
+        )
+
+        val matchedRules = synonymRules.filter { rule ->
+            rule.triggers.any { trigger -> lower.contains(trigger) }
+        }
 
         val tokens = query
             .replace(Regex("[^A-Za-z0-9\\s]"), " ")
@@ -78,18 +258,27 @@ class FederatedAtomSearchClient {
             .filter { it.length >= 4 && !stopWords.contains(it.lowercase()) }
             .distinct()
 
-        val q1 = tokens.take(5).joinToString(" ").ifBlank { query.take(60) }
-        val q2 = tokens.drop(3).take(5).joinToString(" ")
-        val queries = listOf(q1, q2).filter { it.isNotBlank() }
-        val statKeywords = actKeywords.ifEmpty { tokens.take(2) }
+        val rawKeywordQ = tokens.take(5).joinToString(" ").ifBlank { query.take(60) }
+        val statutoryQueries = (matchedRules.map { it.statutoryQuery } + listOf(rawKeywordQ))
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(2)
+        val commonLawQueries = (matchedRules.mapNotNull { it.commonLawQuery.takeIf(String::isNotBlank) } +
+            listOfNotNull(tokens.drop(3).take(5).joinToString(" ").takeIf { it.isNotBlank() }))
+            .distinct()
+            .take(2)
+        val statKeywords = (explicitActKeywords + matchedRules.flatMap { it.statuteKeywords })
+            .distinct()
+            .ifEmpty { tokens.take(2) }
+            .take(4)
 
         return IssueFraming(
             chronologicalMaterialFacts = emptyList(),
-            legalDoctrinesAndIssues = emptyList(),
-            causesOfActionAndProtections = emptyList(),
-            limitationAlerts = emptyList(),
-            statutorySearchQueries = queries,
-            commonLawSearchQueries = emptyList(),
+            legalDoctrinesAndIssues = matchedRules.map { it.doctrine }.distinct().take(4),
+            causesOfActionAndProtections = matchedRules.mapNotNull { it.causeOrProtection.takeIf(String::isNotBlank) }.distinct().take(4),
+            limitationAlerts = matchedRules.mapNotNull { it.limitationAlert.takeIf(String::isNotBlank) }.distinct().take(3),
+            statutorySearchQueries = statutoryQueries,
+            commonLawSearchQueries = commonLawQueries,
             statuteTitleKeywords = statKeywords
         )
     }
@@ -191,8 +380,12 @@ class FederatedAtomSearchClient {
 
         val hansardDeferred = if (config.sourceToggles.ukOfficialDatabases && !hasFullLocalCoverage && primaryQuery.isNotBlank()) {
             async(Dispatchers.IO) {
-                val hansardQuery = framing.statuteTitleKeywords.firstOrNull()?.takeIf { it.length >= 4 } ?: primaryQuery
-                fetchHansardDebates(hansardQuery, corsProxyUrl)
+                val actKeyword = framing.statuteTitleKeywords.firstOrNull()?.takeIf { it.contains(' ') && it.length >= 6 }
+                val hansardQuery = actKeyword ?: primaryQuery
+                val spoken = async { fetchHansardDebates(hansardQuery, corsProxyUrl) }
+                val written = async { fetchWrittenStatements(hansardQuery, corsProxyUrl) }
+                (spoken.await() + written.await())
+                    .distinctBy { it.url.ifBlank { it.title.lowercase() } }
             }
         } else {
             async { emptyList() }
@@ -273,6 +466,29 @@ class FederatedAtomSearchClient {
         )
     }
 
+    private fun FederatedFeedEntry.toLocalRecord(
+        corpusName: String,
+        isUserCorpus: Boolean,
+        citedCases: String = "",
+        fullTextOverride: String? = null
+    ): LocalCaseLawRecord {
+        val body = fullTextOverride?.takeIf { it.isNotBlank() } ?: summary.ifBlank { title }
+        return LocalCaseLawRecord(
+            docKey = "",
+            corpusName = corpusName,
+            title = title,
+            citation = "",
+            court = courtOrLegislationType,
+            decisionYear = 0,
+            publishedDate = publishedOrUpdated,
+            url = url,
+            summary = summary.ifBlank { body.take(360) },
+            fullTextExcerpt = if (fullTextOverride != null) body else "$title. $summary",
+            citedCases = citedCases,
+            isUserCorpus = isUserCorpus
+        )
+    }
+
     private suspend fun autoCacheLiveEntries(
         localRepo: LocalCaseLawRepository,
         tnaEntries: List<FederatedFeedEntry>,
@@ -293,52 +509,18 @@ class FederatedAtomSearchClient {
                     cited = extractCitedCasesFromTnaXml(xml, entry.title).joinToString("; ")
                 }
             }
-            records += LocalCaseLawRecord(
-                docKey = "",
+            records += entry.toLocalRecord(
                 corpusName = "Auto-Cached TNA Rulings",
-                title = entry.title,
-                citation = "",
-                court = entry.courtOrLegislationType,
-                decisionYear = 0,
-                publishedDate = entry.publishedOrUpdated,
-                url = entry.url,
-                summary = entry.summary.ifBlank { richBody.take(360) },
-                fullTextExcerpt = richBody,
+                isUserCorpus = false,
                 citedCases = cited,
-                isUserCorpus = false
+                fullTextOverride = richBody
             )
         }
         govUkEntries.take(6).forEach { entry ->
-            records += LocalCaseLawRecord(
-                docKey = "",
-                corpusName = "Auto-Cached GOV.UK Tribunals",
-                title = entry.title,
-                citation = "",
-                court = entry.courtOrLegislationType,
-                decisionYear = 0,
-                publishedDate = entry.publishedOrUpdated,
-                url = entry.url,
-                summary = entry.summary,
-                fullTextExcerpt = "${entry.title}. ${entry.summary}",
-                citedCases = "",
-                isUserCorpus = false
-            )
+            records += entry.toLocalRecord("Auto-Cached GOV.UK Tribunals", isUserCorpus = false)
         }
         judiciaryEntries.take(4).forEach { entry ->
-            records += LocalCaseLawRecord(
-                docKey = "",
-                corpusName = "Auto-Cached Judiciary.uk",
-                title = entry.title,
-                citation = "",
-                court = entry.courtOrLegislationType,
-                decisionYear = 0,
-                publishedDate = entry.publishedOrUpdated,
-                url = entry.url,
-                summary = entry.summary,
-                fullTextExcerpt = "${entry.title}. ${entry.summary}",
-                citedCases = "",
-                isUserCorpus = false
-            )
+            records += entry.toLocalRecord("Auto-Cached Judiciary.uk", isUserCorpus = false)
         }
         if (records.isNotEmpty()) {
             localRepo.upsertRecords(records, isUserCorpus = false)
@@ -369,19 +551,11 @@ class FederatedAtomSearchClient {
                             cited = extractCitedCasesFromTnaXml(docXml, entry.title).joinToString("; ")
                         }
                     }
-                    records += LocalCaseLawRecord(
-                        docKey = "",
+                    records += entry.toLocalRecord(
                         corpusName = "TNA Latest Judgments (Offline Mirror)",
-                        title = entry.title,
-                        citation = "",
-                        court = entry.courtOrLegislationType,
-                        decisionYear = 0,
-                        publishedDate = entry.publishedOrUpdated,
-                        url = entry.url,
-                        summary = entry.summary.ifBlank { bodyText.take(360) },
-                        fullTextExcerpt = bodyText.ifBlank { entry.title },
+                        isUserCorpus = true,
                         citedCases = cited,
-                        isUserCorpus = true
+                        fullTextOverride = bodyText
                     )
                 }
             }
@@ -395,20 +569,7 @@ class FederatedAtomSearchClient {
                     val url = "https://www.gov.uk/api/search.json?filter_content_store_document_type=$docType&count=15&order=-public_timestamp"
                     val raw = executeGet(applyProxyIfConfigured(url, corsProxyUrl), "application/json").orEmpty()
                     parseGovUkSearchJson(raw, label).forEach { e ->
-                        records += LocalCaseLawRecord(
-                            docKey = "",
-                            corpusName = "GOV.UK Tribunals Decisions",
-                            title = e.title,
-                            citation = "",
-                            court = e.courtOrLegislationType,
-                            decisionYear = 0,
-                            publishedDate = e.publishedOrUpdated,
-                            url = e.url,
-                            summary = e.summary,
-                            fullTextExcerpt = "${e.title}. ${e.summary}",
-                            citedCases = "",
-                            isUserCorpus = true
-                        )
+                        records += e.toLocalRecord("GOV.UK Tribunals Decisions", isUserCorpus = true)
                     }
                 }
             }
@@ -418,20 +579,7 @@ class FederatedAtomSearchClient {
                     "application/json"
                 ).orEmpty()
                 parseJudiciaryWpJson(raw).forEach { e ->
-                    records += LocalCaseLawRecord(
-                        docKey = "",
-                        corpusName = "Courts & Tribunals Judiciary (UK)",
-                        title = e.title,
-                        citation = "",
-                        court = e.courtOrLegislationType,
-                        decisionYear = 0,
-                        publishedDate = e.publishedOrUpdated,
-                        url = e.url,
-                        summary = e.summary,
-                        fullTextExcerpt = "${e.title}. ${e.summary}",
-                        citedCases = "",
-                        isUserCorpus = true
-                    )
+                    records += e.toLocalRecord("Courts & Tribunals Judiciary (UK)", isUserCorpus = true)
                 }
             }
         }
@@ -630,7 +778,7 @@ class FederatedAtomSearchClient {
         val cleaned = query.trim().take(70)
         if (cleaned.isEmpty()) return emptyList()
         val enc = URLEncoder.encode(cleaned, "UTF-8")
-        val url = "https://hansard-api.parliament.uk/search/contributions/Spoken.json?queryParameters.searchTerm=$enc&queryParameters.take=3&queryParameters.orderBy=SittingDateDesc"
+        val url = "https://hansard-api.parliament.uk/search/contributions/Spoken.json?queryParameters.searchTerm=$enc&queryParameters.take=5&queryParameters.orderBy=SittingDateDesc"
         val raw = executeGet(applyProxyIfConfigured(url, corsProxyUrl), "application/json") ?: return emptyList()
         return parseHansardJson(raw)
     }
@@ -670,12 +818,74 @@ class FederatedAtomSearchClient {
                 ).joinToString(" ").ifBlank { "Hansard Parliamentary Contribution" }
                 if (cleanExcerpt.isNotBlank() || debateTitle.isNotBlank()) {
                     out += FederatedFeedEntry(
-                        sweepSource = "UK Parliament Hansard API (Pepper v Hart)",
+                        sweepSource = "UK Parliament Hansard (Spoken Debates)",
                         title = title,
                         url = resolvedUrl,
                         courtOrLegislationType = if (house.isNotBlank()) "Hansard · House of $house" else "UK Parliament Hansard",
                         publishedOrUpdated = date,
                         summary = cleanExcerpt
+                    )
+                }
+            }
+            out.take(5)
+        }.getOrDefault(emptyList())
+    }
+
+    private fun fetchWrittenStatements(
+        query: String,
+        corsProxyUrl: String
+    ): List<FederatedFeedEntry> {
+        val cleaned = query.trim().take(70)
+        if (cleaned.isEmpty()) return emptyList()
+        val enc = URLEncoder.encode(cleaned, "UTF-8")
+        val url = "https://questions-statements-api.parliament.uk/api/writtenstatements/statements?searchTerm=$enc&take=3"
+        val raw = executeGet(applyProxyIfConfigured(url, corsProxyUrl), "application/json") ?: return emptyList()
+        return parseWrittenStatementsJson(raw)
+    }
+
+    internal fun parseWrittenStatementsJson(jsonBody: String): List<FederatedFeedEntry> {
+        if (jsonBody.isBlank()) return emptyList()
+        return runCatching {
+            val trimmed = jsonBody.trim()
+            val arr = if (trimmed.startsWith("[")) {
+                JSONArray(trimmed)
+            } else {
+                val root = JSONObject(trimmed)
+                root.optJSONArray("results") ?: root.optJSONArray("Results") ?: return@runCatching emptyList()
+            }
+            val out = mutableListOf<FederatedFeedEntry>()
+            for (i in 0 until arr.length()) {
+                val wrapper = arr.optJSONObject(i) ?: continue
+                val item = wrapper.optJSONObject("value") ?: wrapper
+                val rawTitle = if (item.isNull("title")) "" else item.optString("title", "").trim()
+                val uin = if (item.isNull("uin")) "" else item.optString("uin", "").trim()
+                val id = item.optLong("id", 0L)
+                val house = if (item.isNull("house")) "" else item.optString("house", "").trim()
+                val date = if (item.isNull("dateMade")) "" else item.optString("dateMade", "").take(10)
+                val memberName = item.optJSONObject("answeringMember")?.optString("name", "")?.trim().orEmpty()
+                    .ifBlank { if (item.isNull("memberName")) "" else item.optString("memberName", "").trim() }
+                val rawText = if (item.isNull("statementText")) "" else item.optString("statementText", "")
+                val cleanText = cleanHtmlTags(rawText).take(300)
+                val resolvedUrl = when {
+                    uin.isNotBlank() && date.length == 10 ->
+                        "https://questions-statements.parliament.uk/written-statements/detail/$date/$uin"
+                    id > 0L ->
+                        "https://questions-statements-api.parliament.uk/api/writtenstatements/statements/$id"
+                    else -> "https://questions-statements.parliament.uk/"
+                }
+                val title = listOfNotNull(
+                    rawTitle.takeIf { it.isNotBlank() },
+                    uin.takeIf { it.isNotBlank() }?.let { "[$it]" },
+                    memberName.takeIf { it.isNotBlank() }?.let { "($it)" }
+                ).joinToString(" ").ifBlank { "Parliamentary Written Ministerial Statement" }
+                if (rawTitle.isNotBlank() || cleanText.isNotBlank()) {
+                    out += FederatedFeedEntry(
+                        sweepSource = "UK Parliament Written Statements",
+                        title = title,
+                        url = resolvedUrl,
+                        courtOrLegislationType = if (house.isNotBlank()) "Written Statement · $house" else "UK Parliament Written Statement",
+                        publishedOrUpdated = date,
+                        summary = cleanText
                     )
                 }
             }

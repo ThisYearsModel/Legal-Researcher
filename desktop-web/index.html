@@ -37,7 +37,10 @@
   <div class="workspace-shell">
     <aside id="sidebarControls" class="sidebar">
       <div class="sidebar-section">
-        <h2 class="sidebar-heading">Practice Playbook / Claude Skill</h2>
+        <div class="sidebar-row-between">
+          <h2 class="sidebar-heading">Practice Playbook / Skill</h2>
+          <button id="sidebarOpenSkillsBtn" class="link-btn" type="button">Plugins…</button>
+        </div>
         <select id="playbookSelect" style="width:100%;padding:9px;border:1px solid var(--border-rule);border-radius:8px;background:#fff;font-size:0.86rem;">
           <option value="GENERAL_RESEARCH">General Research &amp; Authorities</option>
           <option value="CONTRACT_FIRST_READ">Contract First-Read (SIGN / NEGOTIATE / WALK)</option>
@@ -48,7 +51,6 @@
           <option value="CORPORATE_NDA">NDA &amp; Confidentiality Review</option>
         </select>
         <div id="activeCustomSkillNote" class="muted-small hidden"></div>
-        <button id="sidebarOpenSkillsBtn" class="btn-secondary" type="button" style="width:100%;font-size:0.82rem;">Browse GitHub / .md Plugins…</button>
       </div>
 
       <div class="sidebar-section">
@@ -59,6 +61,13 @@
             <div class="toggle-sub" id="modelRoutingSub">Default: gemini-3.5-flash-lite (free / ultra-cheap)</div>
           </div>
           <input type="checkbox" id="deepAnalysisToggle" />
+        </label>
+        <label class="toggle-card" style="margin-top:8px;">
+          <div>
+            <div class="toggle-title">2-Step AI Issue Spotter</div>
+            <div class="toggle-sub">Pre-translates everyday facts into legal queries before database sweeps (off = 1-call + 0-token synonyms)</div>
+          </div>
+          <input type="checkbox" id="twoStepIssueSpotterToggle" />
         </label>
       </div>
 
@@ -122,7 +131,7 @@
         <label class="toggle-card">
           <div>
             <div class="toggle-title">UK Official Databases</div>
-            <div class="toggle-sub">HMRC Manuals, Hansard &amp; The Gazette</div>
+            <div class="toggle-sub">HMRC Manuals, Hansard (Debates &amp; Statements) &amp; Gazette</div>
           </div>
           <input type="checkbox" id="toggleUkOfficial" checked />
         </label>
@@ -185,7 +194,10 @@
       <section id="errorCard" class="card error-card hidden">
         <h3>Research Error</h3>
         <p id="errorMessage"></p>
-        <button id="openSettingsFromErrorBtn" class="btn-secondary" type="button">Configure BYOK API Key</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+          <button id="openSettingsFromErrorBtn" class="btn-secondary" type="button">Configure BYOK API Key</button>
+          <button id="openCorpusFromErrorBtn" class="btn-secondary" type="button">Open Corpora Vault</button>
+        </div>
       </section>
 
       <section id="issueSpotterCard" class="card hidden">
@@ -240,7 +252,7 @@
           <div class="welcome-tile">
             <div class="welcome-tile-icon">🏛</div>
             <strong>HMRC, Hansard &amp; Gazette</strong>
-            <p class="muted-small">Pulls HMRC Internal Manuals, Hansard Parliamentary debates &amp; The Gazette statutory notices.</p>
+            <p class="muted-small">Pulls HMRC Internal Manuals, modern Hansard (Commons &amp; Lords debates + written statements) &amp; Gazette notices.</p>
           </div>
         </div>
       </section>

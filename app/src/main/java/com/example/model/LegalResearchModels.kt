@@ -113,6 +113,7 @@ data class WorkspaceConfig(
     val jurisdictionScope: JurisdictionScope = JurisdictionScope.INCLUDE_PERSUASIVE,
     val sourceToggles: SourceToggles = SourceToggles(),
     val deepAnalysisPro: Boolean = false,
+    val twoStepIssueSpotter: Boolean = false,
     val playbook: LegalPlaybook = LegalPlaybook.GENERAL_RESEARCH,
     val activeSkillId: String = "",
     val activeSkillName: String = "",
@@ -453,8 +454,8 @@ data class RecentSearchSummary(
 
 enum class PipelineStage(val title: String, val detail: String) {
     STAGE_A_ISSUE_SPOTTER(
-        title = "Step 1: Fact-Pattern Issue Spotter",
-        detail = "Extracting chronological material facts, legal doctrines, Limitation Act 1980 flags & 4 statutory/common-law search queries..."
+        title = "Step 0.5: 2-Step AI Fact-Pattern Issue Spotter",
+        detail = "Translating real-life scenario into E&W legal doctrines, statutory queries & limitation flags before sweeping databases..."
     ),
     STAGE_B_FEDERATED_SWEEPS(
         title = "Step 0–2: Local Vault, UK Feeds & Statutes",

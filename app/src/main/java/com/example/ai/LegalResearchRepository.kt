@@ -48,7 +48,6 @@ private const val FIREBASE_PRO_MODEL = "gemini-4-hydrogen"
 private const val BYOK_FLASH_MODEL = "gemini-3.5-flash-lite"
 private const val BYOK_PRO_MODEL = "gemini-4-hydrogen"
 
-private const val STAGE_A_TIMEOUT_MS = 25_000L
 private const val PRIMARY_TIMEOUT_MS = 60_000L
 private const val PRO_PRIMARY_TIMEOUT_MS = 95_000L
 private const val FALLBACK_TIMEOUT_MS = 80_000L
@@ -122,16 +121,6 @@ class LegalResearchRepository {
         }
     }
 
-    private val fbSpotterFlash by lazy {
-        createFirebaseStructuredModel(
-            modelName = FIREBASE_FLASH_MODEL,
-            level = ThinkingLevel.MINIMAL,
-            schema = LegalSystemInstructions.stageAFramingSchema,
-            maxTokens = 2048,
-            enableGoogleSearch = false
-        )
-    }
-
     private val fbResearchFlashNoSearch by lazy {
         createFirebaseStructuredModel(
             modelName = FIREBASE_FLASH_MODEL,
@@ -172,6 +161,16 @@ class LegalResearchRepository {
         )
     }
 
+    private val fbIssueSpotterFlash by lazy {
+        createFirebaseStructuredModel(
+            modelName = FIREBASE_FLASH_MODEL,
+            level = ThinkingLevel.MINIMAL,
+            schema = LegalSystemInstructions.stageAFramingSchema,
+            maxTokens = 1400,
+            enableGoogleSearch = false
+        )
+    }
+
     internal fun isSpendCapError(rawMessage: String?): Boolean {
         val message = rawMessage.orEmpty().lowercase()
         return "monthly spending cap" in message ||
@@ -208,17 +207,7 @@ class LegalResearchRepository {
     fun collectZeroTokenFeedEntries(
         bundle: FederatedAtomSearchClient.FederatedSweepBundle
     ): List<FederatedFeedEntry> {
-        val combined = bundle.localCorpusEntries +
-            bundle.tnaEntries +
-            bundle.govUkTribunalEntries +
-            bundle.judiciaryEntries +
-            bundle.eurLexEntries +
-            bundle.hmrcEntries +
-            bundle.hansardEntries +
-            bundle.gazetteEntries +
-            bundle.legislationEntries +
-            bundle.bailiiWebGroundingEntries
-        return combined.distinctBy { entry ->
+        return bundle.allEntries().distinctBy { entry ->
             entry.url.trim().ifBlank { "${entry.sweepSource}:${entry.title}".lowercase() }
         }
     }
@@ -272,58 +261,6 @@ class LegalResearchRepository {
         )
     }
 
-    suspend fun runIssueSpotter(
-        query: String,
-        config: WorkspaceConfig,
-        byok: ByokSettings,
-        firebaseAvailable: Boolean = true
-    ): IssueFraming {
-        val prompt = LegalSystemInstructions.buildIssueSpotterPrompt(query, config)
-
-        val jsonText = if (byok.isByokActive) {
-            withTimeout(STAGE_A_TIMEOUT_MS) {
-                byokClient.generateStructuredJson(
-                    apiKey = byok.apiKey,
-                    modelName = BYOK_FLASH_MODEL,
-                    systemInstruction = LegalSystemInstructions.CORE_SYSTEM_INSTRUCTION.trim(),
-                    prompt = prompt,
-                    responseSchemaJson = LegalSystemInstructions.stageAFramingJsonSchema,
-                    maxOutputTokens = 2048,
-                    enableGoogleSearch = false
-                ).jsonText
-            }
-        } else {
-            if (!firebaseAvailable) {
-                throw IllegalStateException(
-                    "Built-in Firebase AI is not configured in this APK build. Tap Settings (⚙) in the top bar and paste your Google AI Studio API key."
-                )
-            }
-            withTimeout(STAGE_A_TIMEOUT_MS) {
-                collectFirebaseStream(
-                    model = fbSpotterFlash,
-                    modelLabel = "Firebase · $FIREBASE_FLASH_MODEL",
-                    prompt = prompt
-                ).jsonText
-            }
-        }
-
-        if (jsonText.isBlank()) {
-            throw IllegalStateException("Fact-Pattern Issue Spotter returned an empty response.")
-        }
-
-        val json = runCatching { JSONTokener(jsonText).nextValue() as? JSONObject }.getOrNull()
-            ?: throw IllegalStateException("Fact-Pattern Issue Spotter returned an invalid JSON response.")
-        return IssueFraming(
-            chronologicalMaterialFacts = json.optStringList("chronologicalMaterialFacts"),
-            legalDoctrinesAndIssues = json.optStringList("legalDoctrinesAndIssues"),
-            causesOfActionAndProtections = json.optStringList("causesOfActionAndProtections"),
-            limitationAlerts = json.optStringList("limitationAlerts"),
-            statutorySearchQueries = json.optStringList("statutorySearchQueries").take(2),
-            commonLawSearchQueries = json.optStringList("commonLawSearchQueries").take(2),
-            statuteTitleKeywords = json.optStringList("statuteTitleKeywords").take(3)
-        )
-    }
-
     suspend fun runFederatedSweeps1And2(
         framing: IssueFraming,
         config: WorkspaceConfig,
@@ -371,6 +308,99 @@ class LegalResearchRepository {
         corsProxyUrl = corsProxyUrl
     )
 
+    suspend fun runStageAIssueSpotter(
+        query: String,
+        config: WorkspaceConfig,
+        byok: ByokSettings,
+        localFallbackHints: IssueFraming,
+        firebaseAvailable: Boolean = true
+    ): IssueFraming {
+        val prompt = LegalSystemInstructions.buildIssueSpotterPrompt(query, config)
+        val openAiFramingPrompt = "$prompt\nReturn ONLY a JSON object with keys: chronologicalMaterialFacts, legalDoctrinesAndIssues, causesOfActionAndProtections, limitationAlerts, statutorySearchQueries (2 items), commonLawSearchQueries (2 items), statuteTitleKeywords (2-3 items)."
+        val failoverChain = orderActiveFailoverCandidates(byok.buildEfficiencyFailoverChain())
+
+        var framingObj: JSONObject? = null
+        for (candidate in failoverChain) {
+            try {
+                val jsonText = if (candidate.isGemini) {
+                    withTimeout(25_000L) {
+                        byokClient.generateStructuredJson(
+                            apiKey = candidate.apiKey,
+                            modelName = BYOK_FLASH_MODEL,
+                            systemInstruction = LegalSystemInstructions.COMPACT_SYSTEM_INSTRUCTION.trim(),
+                            prompt = prompt,
+                            responseSchemaJson = LegalSystemInstructions.stageAFramingJsonSchema,
+                            maxOutputTokens = 1400,
+                            enableGoogleSearch = false
+                        ).jsonText
+                    }
+                } else {
+                    withTimeout(30_000L) {
+                        openAiClient.generateStructuredJson(
+                            baseUrl = candidate.baseUrl,
+                            modelName = candidate.modelName,
+                            apiKey = candidate.apiKey,
+                            systemInstruction = LegalSystemInstructions.COMPACT_SYSTEM_INSTRUCTION.trim(),
+                            prompt = openAiFramingPrompt
+                        ).jsonText
+                    }
+                }
+                val parsed = runCatching { JSONTokener(jsonText).nextValue() as? JSONObject }.getOrNull()
+                if (parsed != null) {
+                    framingObj = parsed
+                    break
+                }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                Log.w(TAG, "Stage-A Issue Spotter timed out on ${candidate.label}; trying next route")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Stage-A Issue Spotter failed on ${candidate.label}: ${e.message}")
+            }
+        }
+
+        if (framingObj == null && firebaseAvailable && (failoverChain.isEmpty() || byok.autoFailoverEnabled)) {
+            try {
+                val fbText = withTimeout(25_000L) {
+                    collectFirebaseStream(
+                        model = fbIssueSpotterFlash,
+                        modelLabel = "Firebase · $FIREBASE_FLASH_MODEL",
+                        prompt = prompt
+                    ).jsonText
+                }
+                framingObj = runCatching { JSONTokener(fbText).nextValue() as? JSONObject }.getOrNull()
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                Log.w(TAG, "Stage-A Issue Spotter timed out on Firebase; falling back to local synonym hints")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Stage-A Issue Spotter failed on Firebase: ${e.message}")
+            }
+        }
+
+        if (framingObj == null) {
+            return localFallbackHints
+        }
+
+        val statutory = framingObj.optStringList("statutorySearchQueries").ifEmpty { localFallbackHints.statutorySearchQueries }.take(2)
+        val commonLaw = framingObj.optStringList("commonLawSearchQueries").ifEmpty { localFallbackHints.commonLawSearchQueries }.take(2)
+        val mergedStatuteKw = (framingObj.optStringList("statuteTitleKeywords") + localFallbackHints.statuteTitleKeywords)
+            .distinct()
+            .take(4)
+
+        return IssueFraming(
+            chronologicalMaterialFacts = framingObj.optStringList("chronologicalMaterialFacts"),
+            legalDoctrinesAndIssues = framingObj.optStringList("legalDoctrinesAndIssues").ifEmpty { localFallbackHints.legalDoctrinesAndIssues },
+            causesOfActionAndProtections = framingObj.optStringList("causesOfActionAndProtections").ifEmpty { localFallbackHints.causesOfActionAndProtections },
+            limitationAlerts = framingObj.optStringList("limitationAlerts").ifEmpty { localFallbackHints.limitationAlerts },
+            statutorySearchQueries = statutory,
+            commonLawSearchQueries = commonLaw,
+            statuteTitleKeywords = mergedStatuteKw
+        )
+    }
+
     suspend fun runSingleCallResearch(
         query: String,
         config: WorkspaceConfig,
@@ -413,53 +443,6 @@ class LegalResearchRepository {
             config = config,
             byok = byok,
             fallbackFraming = localHints,
-            sweepsBundle = sweepsBundle,
-            firebaseAvailable = firebaseAvailable
-        )
-    }
-
-    suspend fun runSweep3AndSynthesis(
-        query: String,
-        config: WorkspaceConfig,
-        byok: ByokSettings,
-        framing: IssueFraming,
-        sweepsBundle: FederatedAtomSearchClient.FederatedSweepBundle,
-        firebaseAvailable: Boolean = true
-    ): LegalResearchResult {
-        val extraEntries = sweepsBundle.govUkTribunalEntries + sweepsBundle.judiciaryEntries + sweepsBundle.eurLexEntries
-        val ukOfficialEntries = sweepsBundle.hmrcEntries + sweepsBundle.hansardEntries + sweepsBundle.gazetteEntries
-        val fullPrompt = LegalSystemInstructions.buildSweep3AndSynthesisPrompt(
-            query = query,
-            config = config,
-            framing = framing,
-            tnaFeedEntries = sweepsBundle.tnaEntries,
-            legislationFeedEntries = sweepsBundle.legislationEntries,
-            citedAuthoritiesInTna = sweepsBundle.citedAuthoritiesInTna,
-            bailiiWebGroundingEntries = sweepsBundle.bailiiWebGroundingEntries,
-            localCorpusEntries = sweepsBundle.localCorpusEntries,
-            extraTribunalAndJudiciaryEntries = extraEntries,
-            ukOfficialEntries = ukOfficialEntries,
-            pointInTimeDate = sweepsBundle.pointInTimeDateUsed
-        )
-        val compactPrompt = LegalSystemInstructions.buildCompactSingleCallPrompt(
-            query = query,
-            config = config,
-            tnaFeedEntries = sweepsBundle.tnaEntries,
-            legislationFeedEntries = sweepsBundle.legislationEntries,
-            citedAuthoritiesInTna = sweepsBundle.citedAuthoritiesInTna,
-            bailiiWebGroundingEntries = sweepsBundle.bailiiWebGroundingEntries,
-            localCorpusEntries = sweepsBundle.localCorpusEntries,
-            extraTribunalAndJudiciaryEntries = extraEntries,
-            ukOfficialEntries = ukOfficialEntries,
-            pointInTimeDate = sweepsBundle.pointInTimeDateUsed
-        )
-        return executeResearchPrompt(
-            fullPrompt = fullPrompt,
-            compactPrompt = compactPrompt,
-            query = query,
-            config = config,
-            byok = byok,
-            fallbackFraming = framing,
             sweepsBundle = sweepsBundle,
             firebaseAvailable = firebaseAvailable
         )
@@ -709,18 +692,7 @@ class LegalResearchRepository {
             .sortedBy { it.lowercase() }
 
         // Merge Feed URLs + Grounding Sources for full transparency
-        val feedGroundingSources = (
-            sweepsBundle.localCorpusEntries +
-                sweepsBundle.tnaEntries +
-                sweepsBundle.govUkTribunalEntries +
-                sweepsBundle.judiciaryEntries +
-                sweepsBundle.eurLexEntries +
-                sweepsBundle.hmrcEntries +
-                sweepsBundle.hansardEntries +
-                sweepsBundle.gazetteEntries +
-                sweepsBundle.legislationEntries +
-                sweepsBundle.bailiiWebGroundingEntries
-            )
+        val feedGroundingSources = sweepsBundle.allEntries()
             .filter { it.url.startsWith("http", ignoreCase = true) }
             .map { GroundingSource(title = "${it.sweepSource}: ${it.title}", url = it.url) }
         val mergedSources = (inferenceResult.groundingSources + feedGroundingSources)

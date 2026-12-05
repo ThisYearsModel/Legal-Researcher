@@ -704,7 +704,8 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       config.playbook || 'GENERAL_RESEARCH',
       config.activeSkillId || '',
       (config.activeSkillInstructions || '').length,
-      String(config.pointInTimeDate || '').trim()
+      String(config.pointInTimeDate || '').trim(),
+      Boolean(config.twoStepIssueSpotter)
     ].join('|');
     const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
     return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -837,6 +838,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       ukOfficialDatabases: el('toggleUkOfficial') ? el('toggleUkOfficial').checked : true,
       pointInTimeDate,
       deepAnalysisPro: el('deepAnalysisToggle').checked,
+      twoStepIssueSpotter: Boolean(el('twoStepIssueSpotterToggle')?.checked),
       playbook,
       activeSkillId: activeSkill?.id || '',
       activeSkillName: activeSkill?.name || '',
@@ -856,6 +858,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       ukOfficialDatabases: cfg.ukOfficialDatabases,
       pointInTimeDate: (el('pointInTimeDateInput')?.value || '').trim(),
       deepAnalysisPro: cfg.deepAnalysisPro,
+      twoStepIssueSpotter: cfg.twoStepIssueSpotter,
       playbook: cfg.playbook
     }));
     updateStatusPill();
@@ -882,6 +885,9 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         el('pointInTimeDateInput').value = saved.pointInTimeDate;
       }
       if (typeof saved.deepAnalysisPro === 'boolean') el('deepAnalysisToggle').checked = saved.deepAnalysisPro;
+      if (typeof saved.twoStepIssueSpotter === 'boolean' && el('twoStepIssueSpotterToggle')) {
+        el('twoStepIssueSpotterToggle').checked = saved.twoStepIssueSpotter;
+      }
       if (saved.playbook && LEGAL_PLAYBOOKS[saved.playbook]) el('playbookSelect').value = saved.playbook;
     } catch {
       // Ignore malformed stored preferences
@@ -1082,21 +1088,184 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       'rights', 'liabilities', 'consequences', 'whether', 'claim', 'separately', 'posted'
     ]);
     const actMatches = Array.from(query.matchAll(/\b([A-Z][A-Za-z()'&\s-]{3,45}?\s+Act\s+\d{4})\b/g)).map((m) => m[1].trim());
+    const explicitActKeywords = Array.from(new Set(actMatches.map((a) => a.replace(/\s+Act\s+\d{4}$/i, '').trim()).filter(Boolean))).slice(0, 3);
+    const lower = query.toLowerCase();
+
+    const synonymRules = [
+      {
+        triggers: ['deposit', 'landlord', 'tenant', 'tenancy', 'rent', 'evict', 'section 21', 's 21', 'lock'],
+        doctrine: 'Residential tenancy & deposit protection',
+        cause: 'Housing Act 2004 ss 213–215; Protection from Eviction Act 1977',
+        statQuery: 'Housing Act 2004 tenancy deposit Protection from Eviction',
+        commonQuery: 'Street v Mountford residential tenancy unlawful eviction',
+        keywords: ['Housing', 'Protection from Eviction', 'Tenant Fees']
+      },
+      {
+        triggers: ['mould', 'mold', 'damp', 'disrepair', 'leak', 'boiler', 'unfit', 'habitation'],
+        doctrine: 'Housing disrepair & fitness for human habitation',
+        cause: 'Homes (Fitness for Human Habitation) Act 2018; Landlord and Tenant Act 1985 s 11',
+        statQuery: 'Landlord and Tenant Act 1985 fitness human habitation',
+        commonQuery: 'Southwark LBC v Mills repairing covenant disrepair',
+        keywords: ['Landlord and Tenant', 'Homes (Fitness for Human Habitation)']
+      },
+      {
+        triggers: ['fired', 'sacked', 'dismiss', 'redundant', 'redundancy', 'whistleblow', 'tribunal', 'constructive', 'resign'],
+        doctrine: 'Unfair dismissal & workplace protections',
+        cause: 'Employment Rights Act 1996 unfair dismissal / s 43A whistleblowing',
+        statQuery: 'Employment Rights Act 1996 unfair dismissal whistleblowing',
+        commonQuery: 'Malik v BCCI constructive dismissal trust and confidence',
+        keywords: ['Employment Rights'],
+        limitation: 'Employment Tribunal: 3 months less 1 day (ACAS early conciliation required)'
+      },
+      {
+        triggers: ['discriminat', 'harass', 'disability', 'reasonable adjustment', 'pregnant', 'maternity', 'race', 'sex', 'age'],
+        doctrine: 'Equality & unlawful discrimination',
+        cause: 'Equality Act 2010 direct/indirect discrimination & s 20 adjustments',
+        statQuery: 'Equality Act 2010 discrimination reasonable adjustments',
+        commonQuery: 'Chief Constable of West Yorkshire v Khan Equality Act',
+        keywords: ['Equality'],
+        limitation: 'Equality Act claim: 3 months (ET) or 6 months (County Court)'
+      },
+      {
+        triggers: ['contractor', 'ir35', 'freelance', 'personal service company', 'substitution', 'self-employed', 'gig'],
+        doctrine: 'Employment status & off-payroll IR35',
+        cause: 'ITEPA 2003 Pt 2 Ch 8/10; Employment Rights Act 1996 s 230',
+        statQuery: 'ITEPA 2003 off-payroll employment status substitution',
+        commonQuery: 'Autoclenz Ready Mixed Concrete Uber BV v Aslam',
+        keywords: ['Income Tax (Earnings and Pensions)', 'Employment Rights']
+      },
+      {
+        triggers: ['faulty', 'refund', 'defective', 'repair', 'consumer', 'warranty', 'bought', 'shop', 'online order', 'delivery'],
+        doctrine: 'Consumer goods & statutory implied quality',
+        cause: 'Consumer Rights Act 2015 ss 9–11, 20–24, 49, 62',
+        statQuery: 'Consumer Rights Act 2015 satisfactory quality refund',
+        commonQuery: 'Cavendish Square Holding Makdessi unfair contract terms',
+        keywords: ['Consumer Rights']
+      },
+      {
+        triggers: ['unsolicited', 'silence', 'invoice', 'inertia', 'offer', 'accept', 'postal', 'revocation'],
+        doctrine: 'Contract formation, acceptance by silence & inertia selling',
+        cause: 'Consumer Contracts Regulations 2013; Consumer Rights Act 2015',
+        statQuery: 'Consumer Contracts Regulations inertia selling unsolicited goods',
+        commonQuery: 'Felthouse v Bindley Brogden acceptance by conduct silence',
+        keywords: ['Consumer Rights', 'Consumer Contracts']
+      },
+      {
+        triggers: ['indemnity', 'liability cap', 'exclusion', 'penalty', 'liquidated', 'auto-renew', 'misrepresent', 'misleading', 'false statement'],
+        doctrine: 'Contractual risk allocation, exclusion clauses & misrepresentation',
+        cause: 'Unfair Contract Terms Act 1977; Misrepresentation Act 1967',
+        statQuery: 'Unfair Contract Terms Act 1977 Misrepresentation Act 1967',
+        commonQuery: 'Triple Point Technology Makdessi penalty exclusion clause',
+        keywords: ['Unfair Contract Terms', 'Misrepresentation']
+      },
+      {
+        triggers: ['negligen', 'dry rot', 'surveyor', 'valuer', 'slip', 'trip', 'fell', 'injury', 'injured', 'duty of care', 'medical', 'hospital'],
+        doctrine: "Negligence, occupiers' liability & duty of care",
+        cause: "Occupiers' Liability Act 1957; Latent Damage Act 1986",
+        statQuery: 'Occupiers Liability Act 1957 Limitation Act 1980 latent damage',
+        commonQuery: 'Caparo Robinson v Chief Constable duty of care negligence',
+        keywords: ["Occupiers' Liability", 'Limitation'],
+        limitation: 'Limitation Act 1980: 3 yrs personal injury (s 11); 6 yrs tort / 3 yrs latent knowledge (ss 2, 14A)'
+      },
+      {
+        triggers: ['gdpr', 'data breach', 'personal data', 'privacy', 'ico', 'leaked', 'cctv', 'surveillance', 'dsar'],
+        doctrine: 'Data protection & misuse of private information',
+        cause: 'UK GDPR; Data Protection Act 2018 s 168',
+        statQuery: 'Data Protection Act 2018 UK GDPR compensation breach',
+        commonQuery: 'Lloyd v Google Vidal-Hall misuse of private information',
+        keywords: ['Data Protection']
+      },
+      {
+        triggers: ['defam', 'libel', 'slander', 'reputation', 'review', 'accusation', 'post online'],
+        doctrine: 'Defamation & serious harm threshold',
+        cause: 'Defamation Act 2013 ss 1–4',
+        statQuery: 'Defamation Act 2013 serious harm honest opinion',
+        commonQuery: 'Lachaux v Independent Print serious harm defamation',
+        keywords: ['Defamation'],
+        limitation: 'Limitation Act 1980 s 4A: 1 year strict limitation for defamation'
+      },
+      {
+        triggers: ['council', 'local authority', 'home office', 'secretary of state', 'judicial review', 'planning', 'unlawful decision', 'ultra vires'],
+        doctrine: 'Public law judicial review & procedural fairness',
+        cause: 'Senior Courts Act 1981 s 31; Human Rights Act 1998',
+        statQuery: 'Senior Courts Act 1981 judicial review Human Rights Act',
+        commonQuery: 'Wednesbury GCHQ Padfield judicial review illegality',
+        keywords: ['Senior Courts', 'Human Rights'],
+        limitation: 'CPR r 54.5: Judicial review must be filed promptly and within 3 months (6 weeks planning)'
+      },
+      {
+        triggers: ['noise', 'smell', 'boundary', 'fence', 'right of way', 'easement', 'trespass', 'neighbour', 'neighbor', 'overhang'],
+        doctrine: 'Private nuisance, trespass & easements',
+        cause: 'Law of Property Act 1925 s 62; common law nuisance',
+        statQuery: 'Law of Property Act 1925 easement boundary nuisance',
+        commonQuery: 'Fearn v Tate Gallery Coventry v Lawrence private nuisance',
+        keywords: ['Law of Property']
+      },
+      {
+        triggers: ['will', 'probate', 'estate', 'inherit', 'executor', 'dependant', 'dependent', 'disinherit'],
+        doctrine: 'Succession, wills & family provision',
+        cause: 'Inheritance (Provision for Family and Dependants) Act 1975',
+        statQuery: 'Inheritance Provision for Family and Dependants Act 1975',
+        commonQuery: 'Ilott v The Blue Cross testamentary freedom family provision',
+        keywords: ['Inheritance (Provision for Family and Dependants)', 'Wills'],
+        limitation: '1975 Act s 4: 6 months from grant of probate/representation'
+      },
+      {
+        triggers: ['divorce', 'matrimonial', 'spouse', 'maintenance', 'custody', 'child arrangements', 'prenup'],
+        doctrine: 'Matrimonial financial remedies & family law',
+        cause: 'Matrimonial Causes Act 1973 s 25; Children Act 1989',
+        statQuery: 'Matrimonial Causes Act 1973 financial remedy sharing',
+        commonQuery: 'White v White Miller Radmacher financial provision',
+        keywords: ['Matrimonial Causes', 'Children']
+      },
+      {
+        triggers: ['bankrupt', 'insolven', 'winding up', 'statutory demand', 'liquidat', 'administrator', 'creditor'],
+        doctrine: 'Insolvency & corporate rescue',
+        cause: 'Insolvency Act 1986',
+        statQuery: 'Insolvency Act 1986 statutory demand winding up',
+        commonQuery: 'Sequana BTI 2014 creditor duty insolvency',
+        keywords: ['Insolvency']
+      },
+      {
+        triggers: ['arrest', 'police', 'assault', 'self-defence', 'self defence', 'theft', 'stolen', 'fraud', 'stop and search'],
+        doctrine: 'Criminal liability, police powers & defences',
+        cause: 'PACE 1984; Offences Against the Person Act 1861; Theft Act 1968',
+        statQuery: 'Police and Criminal Evidence Act 1984 Theft Act 1968',
+        commonQuery: 'Ivey v Genting R v Ghosh R v Ireland dishonesty assault',
+        keywords: ['Police and Criminal Evidence', 'Theft', 'Fraud']
+      },
+      {
+        triggers: ['wales', 'welsh', 'cardiff', 'swansea', 'senedd', 'occupation contract', 'renting homes'],
+        doctrine: 'Devolved Welsh housing & Senedd legislation',
+        cause: 'Renting Homes (Wales) Act 2016',
+        statQuery: 'Renting Homes Wales Act 2016 occupation contract',
+        commonQuery: 'Renting Homes Wales Act possession notice written statement',
+        keywords: ['Renting Homes (Wales)']
+      }
+    ];
+
+    const matchedRules = synonymRules.filter((rule) => rule.triggers.some((t) => lower.includes(t)));
     const tokens = query
       .replace(/[^A-Za-z0-9\s]/g, ' ')
       .split(/\s+/)
       .map((w) => w.trim())
       .filter((w) => w.length >= 4 && !stopWords.has(w.toLowerCase()));
     const uniqueTokens = Array.from(new Set(tokens));
-    const tnaQuery1 = uniqueTokens.slice(0, 5).join(' ') || query.slice(0, 60);
-    const tnaQuery2 = uniqueTokens.slice(3, 8).join(' ');
-    const statuteKeywords = actMatches.length
-      ? actMatches.map((a) => a.replace(/\s+Act\s+\d{4}$/i, '').trim()).slice(0, 3)
-      : uniqueTokens.slice(0, 2);
+    const rawQ1 = uniqueTokens.slice(0, 5).join(' ') || query.slice(0, 60);
+    const rawQ2 = uniqueTokens.slice(3, 8).join(' ');
+    const statutorySearchQueries = Array.from(new Set([...matchedRules.map((r) => r.statQuery), rawQ1].filter(Boolean))).slice(0, 2);
+    const commonLawSearchQueries = Array.from(new Set([...matchedRules.map((r) => r.commonQuery), rawQ2].filter(Boolean))).slice(0, 2);
+    const mergedKw = Array.from(new Set([...explicitActKeywords, ...matchedRules.flatMap((r) => r.keywords)]));
+    const statuteTitleKeywords = (mergedKw.length ? mergedKw : uniqueTokens.slice(0, 2)).slice(0, 4);
+
     return {
-      statutorySearchQueries: [tnaQuery1, tnaQuery2].filter(Boolean),
-      commonLawSearchQueries: [],
-      statuteTitleKeywords: statuteKeywords
+      chronologicalMaterialFacts: [],
+      legalDoctrinesAndIssues: Array.from(new Set(matchedRules.map((r) => r.doctrine))).slice(0, 4),
+      causesOfActionAndProtections: Array.from(new Set(matchedRules.map((r) => r.cause).filter(Boolean))).slice(0, 4),
+      limitationAlerts: Array.from(new Set(matchedRules.map((r) => r.limitation).filter(Boolean))).slice(0, 3),
+      statutorySearchQueries,
+      commonLawSearchQueries,
+      statuteTitleKeywords
     };
   }
 
@@ -1452,7 +1621,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         const title = [debateTitle, member ? `(${member})` : ''].filter(Boolean).join(' ').trim() || 'Hansard Parliamentary Contribution';
         if (!cleanExcerpt && !debateTitle) return null;
         return {
-          sweepSource: 'UK Parliament Hansard API (Pepper v Hart)',
+          sweepSource: 'UK Parliament Hansard (Spoken Debates)',
           title,
           url: resolvedUrl,
           courtOrType: house ? `Hansard · House of ${house}` : 'UK Parliament Hansard',
@@ -1461,18 +1630,63 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
         };
       })
       .filter(Boolean)
-      .slice(0, 3);
+      .slice(0, 5);
   }
 
   async function fetchHansardDebates(query, proxy, signal) {
     const cleaned = String(query || '').trim().slice(0, 70);
     if (!cleaned) return [];
-    const url = `https://hansard-api.parliament.uk/search/contributions/Spoken.json?queryParameters.searchTerm=${encodeURIComponent(cleaned)}&queryParameters.take=3&queryParameters.orderBy=SittingDateDesc`;
+    const url = `https://hansard-api.parliament.uk/search/contributions/Spoken.json?queryParameters.searchTerm=${encodeURIComponent(cleaned)}&queryParameters.take=5&queryParameters.orderBy=SittingDateDesc`;
     try {
       const res = await fetch(applyProxy(url, proxy), { signal, headers: { Accept: 'application/json' } }).catch(() => null);
       if (!res || !res.ok) return [];
       const json = await res.json().catch(() => null);
       return json ? parseHansardJson(json) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function parseWrittenStatementsJson(data) {
+    const arr = Array.isArray(data) ? data : (Array.isArray(data?.results) ? data.results : (Array.isArray(data?.Results) ? data.Results : []));
+    return arr
+      .map((wrapper) => {
+        const item = wrapper?.value || wrapper;
+        if (!item) return null;
+        const rawTitle = String(item.title || '').trim();
+        const uin = String(item.uin || '').trim();
+        const id = Number(item.id || 0);
+        const house = String(item.house || '').trim();
+        const date = String(item.dateMade || '').slice(0, 10);
+        const memberName = String(item.answeringMember?.name || item.memberName || '').trim();
+        const cleanText = String(item.statementText || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300);
+        const resolvedUrl = (uin && date.length === 10)
+          ? `https://questions-statements.parliament.uk/written-statements/detail/${date}/${uin}`
+          : (id > 0 ? `https://questions-statements-api.parliament.uk/api/writtenstatements/statements/${id}` : 'https://questions-statements.parliament.uk/');
+        const title = [rawTitle, uin ? `[${uin}]` : '', memberName ? `(${memberName})` : ''].filter(Boolean).join(' ').trim() || 'Parliamentary Written Ministerial Statement';
+        if (!rawTitle && !cleanText) return null;
+        return {
+          sweepSource: 'UK Parliament Written Statements',
+          title,
+          url: resolvedUrl,
+          courtOrType: house ? `Written Statement · ${house}` : 'UK Parliament Written Statement',
+          published: date,
+          summary: cleanText
+        };
+      })
+      .filter(Boolean)
+      .slice(0, 3);
+  }
+
+  async function fetchWrittenStatements(query, proxy, signal) {
+    const cleaned = String(query || '').trim().slice(0, 70);
+    if (!cleaned) return [];
+    const url = `https://questions-statements-api.parliament.uk/api/writtenstatements/statements?searchTerm=${encodeURIComponent(cleaned)}&take=3`;
+    try {
+      const res = await fetch(applyProxy(url, proxy), { signal, headers: { Accept: 'application/json' } }).catch(() => null);
+      if (!res || !res.ok) return [];
+      const json = await res.json().catch(() => null);
+      return json ? parseWrittenStatementsJson(json) : [];
     } catch {
       return [];
     }
@@ -1695,54 +1909,48 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     };
   }
 
+  function feedEntryToCorpusRecord(e, corpusName, isUserCorpus, citedCases = '') {
+    return {
+      corpusName,
+      title: e.title,
+      citation: '',
+      court: e.courtOrType,
+      publishedDate: e.published,
+      url: e.url,
+      summary: e.summary,
+      fullTextExcerpt: `${e.title}. ${e.summary}`,
+      citedCases,
+      isUserCorpus
+    };
+  }
+
+  function collectAllSweepEntries(sweeps) {
+    return [
+      ...(sweeps.localCorpusEntries || []),
+      ...(sweeps.tnaEntries || []),
+      ...(sweeps.govUkTribunalEntries || []),
+      ...(sweeps.judiciaryEntries || []),
+      ...(sweeps.eurLexEntries || []),
+      ...(sweeps.hmrcEntries || []),
+      ...(sweeps.hansardEntries || []),
+      ...(sweeps.gazetteEntries || []),
+      ...(sweeps.legislationEntries || []),
+      ...(sweeps.bailiiWebEntries || [])
+    ];
+  }
+
   async function syncLiveDatabaseToLocal(sourceType) {
     const proxy = getCorsProxy();
-    const records = [];
+    let records = [];
     if (sourceType === 'tna') {
       const entries = await fetchFeedSafe('https://caselaw.nationalarchives.gov.uk/atom.xml', proxy, 'TNA Find Case Law (2001–Present)', 'Judgment', 25, undefined);
-      entries.forEach((e) => {
-        records.push({
-          corpusName: 'TNA Latest Judgments (Offline Mirror)',
-          title: e.title,
-          citation: '',
-          court: e.courtOrType,
-          publishedDate: e.published,
-          url: e.url,
-          summary: e.summary,
-          fullTextExcerpt: `${e.title}. ${e.summary}`,
-          isUserCorpus: true
-        });
-      });
+      records = entries.map((e) => feedEntryToCorpusRecord(e, 'TNA Latest Judgments (Offline Mirror)', true));
     } else if (sourceType === 'govuk') {
       const entries = await fetchGovUkTribunalDecisions('', proxy, undefined, 15);
-      entries.forEach((e) => {
-        records.push({
-          corpusName: 'GOV.UK Tribunals Decisions',
-          title: e.title,
-          citation: '',
-          court: e.courtOrType,
-          publishedDate: e.published,
-          url: e.url,
-          summary: e.summary,
-          fullTextExcerpt: `${e.title}. ${e.summary}`,
-          isUserCorpus: true
-        });
-      });
+      records = entries.map((e) => feedEntryToCorpusRecord(e, 'GOV.UK Tribunals Decisions', true));
     } else if (sourceType === 'judiciary') {
       const entries = await fetchJudiciaryUkDecisions('', proxy, undefined, 20);
-      entries.forEach((e) => {
-        records.push({
-          corpusName: 'Courts & Tribunals Judiciary (UK)',
-          title: e.title,
-          citation: '',
-          court: e.courtOrType,
-          publishedDate: e.published,
-          url: e.url,
-          summary: e.summary,
-          fullTextExcerpt: `${e.title}. ${e.summary}`,
-          isUserCorpus: true
-        });
-      });
+      records = entries.map((e) => feedEntryToCorpusRecord(e, 'Courts & Tribunals Judiciary (UK)', true));
     }
     if (!records.length) return 0;
     return upsertLocalCorpusRecords(records, true);
@@ -1834,8 +2042,23 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     const hmrcPromise = (config.ukOfficialDatabases !== false && primaryQuery && shouldQueryHmrc(combinedContext))
       ? fetchHmrcManuals(primaryQuery, proxy, signal)
       : Promise.resolve([]);
-    const hansardPromise = (config.ukOfficialDatabases !== false && !hasFullLocalCoverage && primaryQuery)
-      ? fetchHansardDebates((framing.statuteTitleKeywords?.[0]?.length >= 4 ? framing.statuteTitleKeywords[0] : primaryQuery), proxy, signal)
+    const actKeyword = framing.statuteTitleKeywords?.[0]?.includes(' ') && framing.statuteTitleKeywords[0].length >= 6
+      ? framing.statuteTitleKeywords[0]
+      : '';
+    const hansardQuery = actKeyword || primaryQuery;
+    const hansardPromise = (config.ukOfficialDatabases !== false && !hasFullLocalCoverage && hansardQuery)
+      ? Promise.all([
+          fetchHansardDebates(hansardQuery, proxy, signal),
+          fetchWrittenStatements(hansardQuery, proxy, signal)
+        ]).then(([spoken, written]) => {
+          const seen = new Set();
+          return [...spoken, ...written].filter((item) => {
+            const k = item.url || item.title.toLowerCase();
+            if (seen.has(k)) return false;
+            seen.add(k);
+            return true;
+          });
+        })
       : Promise.resolve([]);
     const gazettePromise = (config.ukOfficialDatabases !== false && primaryQuery && shouldQueryGazette(combinedContext))
       ? fetchGazetteNotices(primaryQuery, proxy, signal)
@@ -1866,38 +2089,11 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       : [];
 
     // Auto-cache newly retrieved TNA, GOV.UK & Judiciary rulings offline for future 0-token searches
+    const citedSummary = citedInTna.slice(0, 5).join('; ');
     const autoRecords = [
-      ...tnaEntries.slice(0, 6).map((e) => ({
-        corpusName: 'Auto-Cached TNA Rulings',
-        title: e.title,
-        citation: '',
-        court: e.courtOrType,
-        publishedDate: e.published,
-        url: e.url,
-        summary: e.summary,
-        fullTextExcerpt: `${e.title}. ${e.summary}`,
-        citedCases: citedInTna.slice(0, 5).join('; ')
-      })),
-      ...govUkTribunalEntries.slice(0, 6).map((e) => ({
-        corpusName: 'Auto-Cached GOV.UK Tribunals',
-        title: e.title,
-        citation: '',
-        court: e.courtOrType,
-        publishedDate: e.published,
-        url: e.url,
-        summary: e.summary,
-        fullTextExcerpt: `${e.title}. ${e.summary}`
-      })),
-      ...judiciaryEntries.slice(0, 4).map((e) => ({
-        corpusName: 'Auto-Cached Judiciary.uk',
-        title: e.title,
-        citation: '',
-        court: e.courtOrType,
-        publishedDate: e.published,
-        url: e.url,
-        summary: e.summary,
-        fullTextExcerpt: `${e.title}. ${e.summary}`
-      }))
+      ...tnaEntries.slice(0, 6).map((e) => feedEntryToCorpusRecord(e, 'Auto-Cached TNA Rulings', false, citedSummary)),
+      ...govUkTribunalEntries.slice(0, 6).map((e) => feedEntryToCorpusRecord(e, 'Auto-Cached GOV.UK Tribunals', false)),
+      ...judiciaryEntries.slice(0, 4).map((e) => feedEntryToCorpusRecord(e, 'Auto-Cached Judiciary.uk', false))
     ];
     if (autoRecords.length) {
       await upsertLocalCorpusRecords(autoRecords, false);
@@ -2006,11 +2202,11 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     return (proxy && isBrowserCorsSensitiveHost(targetUrl)) ? applyProxy(targetUrl, proxy) : targetUrl;
   }
 
-  async function callOpenAiCompatible({ baseUrl, modelName, apiKey, prompt, signal }) {
+  async function callOpenAiCompatible({ baseUrl, modelName, apiKey, prompt, signal, schemaHintOverride, maxTokensOverride }) {
     if (!isSafeHttpUrl(baseUrl)) {
       throw new Error('Invalid API Base URL. Must start with http:// or https://.');
     }
-    const jsonSchemaHint = `OUTPUT FORMAT: Return ONLY a single valid JSON object (no markdown fences) with keys:
+    const jsonSchemaHint = schemaHintOverride || `OUTPUT FORMAT: Return ONLY a single valid JSON object (no markdown fences) with keys:
 {"framing":{"chronologicalMaterialFacts":[""],"legalDoctrinesAndIssues":[""],"causesOfActionAndProtections":[""],"limitationAlerts":[""],"statutorySearchQueries":["",""],"commonLawSearchQueries":["",""],"statuteTitleKeywords":[""]},"executiveSummary":"","analysisFrameworkLabel":"","analysisSections":[{"heading":"","body":""}],"proceduralAndLimitationNotes":"","cases":[{"caseName":"","oscolaCitation":"*Party v Party* [Year] Report","url":"","tier":1,"tierLabel":"Tier 1: UKSC — Binding","courtName":"","decisionYear":"","authorityStatus":"STRONG_AUTHORITY|CONTEXT_DEPENDENT|CAUTION_VERIFY","currencyExplanation":"","subsequentTreatment":"","materialFacts":"","ratioDecidendi":"","notableObiter":""}],"statutes":[{"title":"","oscolaCitation":"","legislationType":"","inForceStatus":"","relevantProvisions":"","url":""}],"commentary":[{"title":"","oscolaCitation":"","sourceType":"","keyTakeaways":"","url":""}],"oscolaFootnotes":[""],"tableOfCases":[""],"tableOfLegislation":[""]}`;
 
     const resolveModelsUrl = (raw) => {
@@ -2030,7 +2226,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     const lowerBase = baseUrl.toLowerCase();
     const isGroq = lowerBase.includes('groq.com');
     const isOpenRouter = lowerBase.includes('openrouter.ai');
-    const openAiMaxTokens = isGroq ? 3200 : 4096;
+    const openAiMaxTokens = maxTokensOverride || (isGroq ? 3200 : 4096);
 
     const systemContent = `${COMPACT_SYSTEM_INSTRUCTION}\n\n${jsonSchemaHint}`;
     const sendReq = async (targetModel, useResponseFormat) => {
@@ -2273,6 +2469,81 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     );
   }
 
+  async function runStageAIssueSpotter(query, config, localFallbackHints, failoverChain, signal) {
+    const lens = buildSpecialistLensBlock(config, 1200);
+    const prompt = `Translate this real-life English & Welsh legal scenario into structured search framing BEFORE database lookup.
+Jurisdiction: ${config.jurisdictionScope} | Mode: ${config.researchMode}
+${lens ? `${lens}\n` : ''}
+SCENARIO:
+${query.slice(0, 6000)}
+
+REQUIREMENTS:
+- Extract 3-6 concise chronologicalMaterialFacts.
+- Identify specific legalDoctrinesAndIssues and causesOfActionAndProtections (including statutory regimes and defences not explicitly named).
+- Flag Limitation Act 1980 / Employment Tribunal / CPR limitationAlerts where dates or time-bars arise.
+- Generate EXACTLY 2 statutorySearchQueries (modern Act/section phrasing for TNA/GOV.UK) and EXACTLY 2 commonLawSearchQueries (leading case names & doctrinal phrasing for BAILII/Local Vault).
+- Provide 2-3 short statuteTitleKeywords (Act short names without years, e.g. 'Housing', 'Protection from Eviction', 'Employment Rights').`;
+    const stageASchemaHint = `OUTPUT FORMAT: Return ONLY a single valid JSON object with keys: {"chronologicalMaterialFacts":[""],"legalDoctrinesAndIssues":[""],"causesOfActionAndProtections":[""],"limitationAlerts":[""],"statutorySearchQueries":["",""],"commonLawSearchQueries":["",""],"statuteTitleKeywords":[""]}`;
+
+    const now = Date.now();
+    const ready = failoverChain.filter((c) => (routeCooldowns.get(c.id) || 0) <= now);
+    const candidates = ready.length > 0 ? ready : failoverChain;
+
+    for (const candidate of candidates) {
+      if (signal.aborted) break;
+      try {
+        const res = candidate.isGemini
+          ? await callGemini({
+              apiKey: candidate.apiKey,
+              modelName: FLASH_MODEL,
+              prompt,
+              schema: ISSUE_SPOTTER_SCHEMA,
+              maxOutputTokens: 1400,
+              enableSearch: false,
+              signal
+            })
+          : await callOpenAiCompatible({
+              baseUrl: candidate.baseUrl,
+              modelName: candidate.modelName,
+              apiKey: candidate.apiKey,
+              prompt,
+              signal,
+              schemaHintOverride: stageASchemaHint,
+              maxTokensOverride: 1400
+            });
+        const obj = res?.parsed;
+        if (obj && typeof obj === 'object') {
+          const mergedKw = Array.from(new Set([
+            ...(Array.isArray(obj.statuteTitleKeywords) ? obj.statuteTitleKeywords : []),
+            ...(localFallbackHints.statuteTitleKeywords || [])
+          ])).filter(Boolean).slice(0, 4);
+          return {
+            chronologicalMaterialFacts: Array.isArray(obj.chronologicalMaterialFacts) ? obj.chronologicalMaterialFacts : [],
+            legalDoctrinesAndIssues: (Array.isArray(obj.legalDoctrinesAndIssues) && obj.legalDoctrinesAndIssues.length)
+              ? obj.legalDoctrinesAndIssues
+              : (localFallbackHints.legalDoctrinesAndIssues || []),
+            causesOfActionAndProtections: (Array.isArray(obj.causesOfActionAndProtections) && obj.causesOfActionAndProtections.length)
+              ? obj.causesOfActionAndProtections
+              : (localFallbackHints.causesOfActionAndProtections || []),
+            limitationAlerts: (Array.isArray(obj.limitationAlerts) && obj.limitationAlerts.length)
+              ? obj.limitationAlerts
+              : (localFallbackHints.limitationAlerts || []),
+            statutorySearchQueries: (Array.isArray(obj.statutorySearchQueries) && obj.statutorySearchQueries.length)
+              ? obj.statutorySearchQueries.slice(0, 2)
+              : (localFallbackHints.statutorySearchQueries || []),
+            commonLawSearchQueries: (Array.isArray(obj.commonLawSearchQueries) && obj.commonLawSearchQueries.length)
+              ? obj.commonLawSearchQueries.slice(0, 2)
+              : (localFallbackHints.commonLawSearchQueries || []),
+            statuteTitleKeywords: mergedKw
+          };
+        }
+      } catch (err) {
+        if (err.name === 'AbortError') throw err;
+      }
+    }
+    return localFallbackHints;
+  }
+
   // ---- Pipeline Execution ----
   async function runResearch(forceRefresh = false) {
     const query = el('queryInput').value.trim();
@@ -2315,13 +2586,21 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
     el('researchBtn').disabled = true;
 
     try {
-      // Step 0 & 1 (0 API tokens): Local Open Corpora FIRST -> Official free UK databases
-      setPipelineStage('Step 0 & 1: Local Corpora Vault + Free UK Legal Feeds (0 API Tokens)', 'Searching local offline case-law corpora first to save tokens, then TNA, GOV.UK, Judiciary & legislation.gov.uk…');
-      const localHints = extractLocalSearchHints(query);
-      const sweeps = await runSweeps1And2(localHints, config, signal);
+      // Step 0: Zero-token legal synonym extraction (+ optional 2-Step AI Issue Spotter)
+      const zeroTokenHints = extractLocalSearchHints(query);
+      let activeFraming = zeroTokenHints;
+      if (config.twoStepIssueSpotter) {
+        setPipelineStage('Step 0.5: 2-Step AI Issue Spotter', 'Translating your real-life scenario into E&W legal doctrines, statutory queries & limitation flags before sweeping databases…');
+        activeFraming = await runStageAIssueSpotter(query, config, zeroTokenHints, failoverChain, signal);
+        renderIssueSpotter(activeFraming);
+      }
 
-      // Step 2 (Single Combined AI Call with Efficiency Auto-Failover)
-      const combinedPrompt = buildSynthesisPrompt(query, config, localHints, sweeps);
+      // Step 1 (0 API tokens): Local Open Corpora FIRST -> Official free UK databases
+      setPipelineStage('Step 1: Local Corpora Vault + Free UK Legal Feeds (0 API Tokens)', 'Searching local offline case-law corpora first to save tokens, then TNA, GOV.UK, Judiciary & legislation.gov.uk…');
+      const sweeps = await runSweeps1And2(activeFraming, config, signal);
+
+      // Step 2 (Combined AI Synthesis with Efficiency Auto-Failover)
+      const combinedPrompt = buildSynthesisPrompt(query, config, activeFraming, sweeps);
       const compactPrompt = buildCompactSynthesisPrompt(query, config, sweeps);
 
       const now = Date.now();
@@ -2477,7 +2756,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       }
 
       const raw = synthRes.parsed || {};
-      const framing = raw.framing || localHints;
+      const framing = raw.framing || activeFraming;
       renderIssueSpotter(framing);
 
       const cases = config.bailiiAndTna ? deduplicateAndRankCases(raw.cases || []) : [];
@@ -2487,18 +2766,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       const tableOfCases = Array.from(new Set((raw.tableOfCases || []).map((c) => c.trim().replace(/\.$/, '')))).sort((a, b) => stripMarkdown(a).localeCompare(stripMarkdown(b)));
       const tableOfLegislation = Array.from(new Set((raw.tableOfLegislation || []).map((l) => l.trim().replace(/\.$/, '')))).sort();
 
-      const feedSources = [
-        ...(sweeps.localCorpusEntries || []),
-        ...sweeps.tnaEntries,
-        ...(sweeps.govUkTribunalEntries || []),
-        ...(sweeps.judiciaryEntries || []),
-        ...(sweeps.eurLexEntries || []),
-        ...(sweeps.hmrcEntries || []),
-        ...(sweeps.hansardEntries || []),
-        ...(sweeps.gazetteEntries || []),
-        ...sweeps.legislationEntries,
-        ...(sweeps.bailiiWebEntries || [])
-      ]
+      const feedSources = collectAllSweepEntries(sweeps)
         .filter((e) => isSafeHttpUrl(e.url))
         .map((e) => ({ title: `${e.sweepSource}: ${e.title}`, url: e.url }));
       const groundingSources = [];
@@ -2597,7 +2865,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       ...(sweeps.gazetteEntries || [])
     ];
     const ukOfficialLines = ukOfficialEntries.length
-      ? `\nHMRC MANUALS, UK PARLIAMENT HANSARD (PEPPER v HART) & THE GAZETTE OFFICIAL NOTICES:\n${ukOfficialEntries.slice(0, 6).map((e, i) => `${i + 1}. [${e.sweepSource}] ${e.title} (${e.courtOrType}, ${e.published}) — ${e.url}${e.summary ? `\n   Excerpt: ${e.summary.slice(0, 200)}` : ''}`).join('\n')}\n`
+      ? `\nHMRC MANUALS, UK PARLIAMENT HANSARD (DEBATES & WRITTEN STATEMENTS) & THE GAZETTE:\n${ukOfficialEntries.slice(0, 6).map((e, i) => `${i + 1}. [${e.sweepSource}] ${e.title} (${e.courtOrType}, ${e.published}) — ${e.url}${e.summary ? `\n   Excerpt: ${e.summary.slice(0, 200)}` : ''}`).join('\n')}\n`
       : '';
     const pitLabel = sweeps.pointInTimeDateUsed ? ` (HISTORICAL SNAPSHOT AS AT ${sweeps.pointInTimeDateUsed})` : '';
     const legLines = sweeps.legislationEntries.length
@@ -2608,7 +2876,7 @@ For every judgment, evaluate: (a) Court rank, (b) Age of decision, (c) Subsequen
       : '';
     const lensBlock = buildSpecialistLensBlock(config, 4500);
 
-    return `Perform BOTH (A) the FACT-TO-ISSUE SPOTTER inside \`framing\` AND (B) Step 0 Local Corpora Priority -> TNA-First Authority Cascade -> Exhaust TNA -> Trace Cited Cases & Older Precedents on BAILII + Open-Access Commentary in ONE JSON response.
+    return `Execute a single-pass English & Welsh Legal Research Pack JSON synthesis (populating \`framing\` AND completing Local Corpora Priority -> TNA-first newest authority -> BAILII backward-citation tracing & commentary).
 
 USER SCENARIO:
 ${query}
@@ -3347,7 +3615,7 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
     renderRecentSearches();
 
     el('mobileControlsBtn').onclick = () => el('sidebarControls').classList.toggle('open');
-    document.querySelectorAll('input[name="researchMode"], input[name="jurisdictionScope"], #toggleBailiiTna, #toggleLegislation, #toggleCommentary, #toggleUkOfficial, #deepAnalysisToggle')
+    document.querySelectorAll('input[name="researchMode"], input[name="jurisdictionScope"], #toggleBailiiTna, #toggleLegislation, #toggleCommentary, #toggleUkOfficial, #deepAnalysisToggle, #twoStepIssueSpotterToggle')
       .forEach((ctrl) => ctrl.addEventListener('change', saveWorkspacePrefs));
     if (el('pointInTimeDateInput')) {
       el('pointInTimeDateInput').addEventListener('input', saveWorkspacePrefs);
@@ -3935,6 +4203,7 @@ RULES: Populate \`framing\` (3-5 facts, doctrines, causes/defences, limitation a
       el('corpusModalBackdrop').classList.remove('hidden');
     };
     if (el('openCorpusBtn')) el('openCorpusBtn').onclick = openCorpusModal;
+    if (el('openCorpusFromErrorBtn')) el('openCorpusFromErrorBtn').onclick = openCorpusModal;
     if (el('closeCorpusBtn')) el('closeCorpusBtn').onclick = () => el('corpusModalBackdrop').classList.add('hidden');
     if (el('doneCorpusBtn')) el('doneCorpusBtn').onclick = () => el('corpusModalBackdrop').classList.add('hidden');
 
